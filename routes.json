@@ -24,6 +24,8 @@
     "GET /v1/app",
     "GET /v1/messages/{id}",
     "GET /v1/subscriptions/{ref}",
+    "GET /v1/users/{external_id}",
+    "GET /v1/users/{external_id}/devices",
     "GET /v1/users/{external_id}/subscriptions",
     "HEAD /healthcheck",
     "PATCH /admin/v1/accounts/{account}",
@@ -38,11 +40,12 @@
     "POST /admin/v1/orgs/{org}/invites",
     "POST /v1/compat/onesignal/notifications",
     "POST /v1/messages",
+    "POST /v1/outcomes",
     "POST /v1/subscriptions/batch",
     "POST /v1/subscriptions/import",
     "PUT /admin/v1/apps/{app}/platforms/{platform}",
     "PUT /admin/v1/orgs/{org}/members/{account}",
     "PUT /v1/subscriptions"
   ],
-  "source": "aidenappl/sns-api@a84704a82268"
+  "source": "aidenappl/sns-api@16f8b0cc86c5"
 }

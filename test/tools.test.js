@@ -66,3 +66,15 @@ test("path segments are escaped", async () => {
     await runTool(tool("sns_list_user_subscriptions"), { external_id: "a/b?c" }, ctx);
     assert.equal(calls[0].p, "/v1/users/a%2Fb%3Fc/subscriptions");
 });
+
+test("sns_record_outcome names exactly one subject and takes subscription ids only", async () => {
+    const { calls, ctx } = fake();
+    assert.match((await runTool(tool("sns_record_outcome"), { name: "x" }, ctx)).error, /exactly one/);
+    assert.match((await runTool(tool("sns_record_outcome"), { name: "x", external_id: "u", subscription_id: "0190c5a2-1b2c-7d3e-8f40-123456789abc" }, ctx)).error, /exactly one/);
+    assert.match((await runTool(tool("sns_record_outcome"), { name: "x", subscription_id: "a".repeat(64) }, ctx)).error, /UUID/);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_record_outcome"), { name: "expense_confirmed", external_id: "u1", value: 42, id: "0190c5a2-1b2c-7d3e-8f40-123456789abc" }, ctx);
+    assert.equal(calls[0].p, "/v1/outcomes");
+    assert.equal(calls[0].o.app, "ledger");
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].o.body)), { external_id: "u1", name: "expense_confirmed", value: 42, id: "0190c5a2-1b2c-7d3e-8f40-123456789abc" });
+});

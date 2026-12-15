@@ -62,8 +62,12 @@ APL-625, in agent-config.
   The parity test checks these.
 - **No silent inputs.** Every argument is sent to sns-api. Don't add a parameter
   the handler ignores.
-- Descriptions say what is **not tracked yet** (APL-628): received, opened, taps,
-  outcomes, funnels. SNS only sees APNs's answer.
+- Descriptions say what is **not tracked**: received, opened and taps exist only
+  for apps running the SNS SDK (APL-629); funnels and message analytics aren't
+  served yet (APL-628). For other apps SNS only sees APNs's answer.
+- `sns_record_outcome` writes analytics data (needs manage-app: developer role or
+  higher, token scope `admin`). It is not marked idempotent: only a caller-supplied
+  UUID `id` dedupes a retry.
 
 ## Parity
 
@@ -83,12 +87,7 @@ CI; the file records the commit it came from.
 - a tool is missing from the table below, or annotated against its method.
 
 When sns-api adds or drops a route: run `scripts/sync-routes.sh`, add the tool or
-the skip, update the tables below, and `npm test`. Routes coming with APL-628
-tracking slice 1 (sns-api `apl-628-tracking-1`, `-1b`) get these tools once they
-merge: `sns_record_outcome` (`POST /v1/outcomes`, write; needs manage-app, i.e.
-token scope `admin`; deduped by outcome id), `sns_get_user`
-(`GET /v1/users/{external_id}`, read) and `sns_list_user_devices`
-(`GET /v1/users/{external_id}/devices`, read).
+the skip, update the tables below, and `npm test`.
 
 ## Tools
 
@@ -103,6 +102,9 @@ token scope `admin`; deduped by outcome id), `sns_get_user`
 | `sns_delete_subscription` | `DELETE /v1/subscriptions/{ref}` | destructive |
 | `sns_list_user_subscriptions` | `GET /v1/users/{external_id}/subscriptions` | read |
 | `sns_delete_user` | `DELETE /v1/users/{external_id}` | destructive |
+| `sns_get_user` | `GET /v1/users/{external_id}` | read |
+| `sns_list_user_devices` | `GET /v1/users/{external_id}/devices` | read |
+| `sns_record_outcome` | `POST /v1/outcomes` | write |
 | `sns_app_overview` | `GET /v1/app` | read |
 | `sns_list_orgs` | `GET /admin/v1/orgs` | read |
 | `sns_create_org` | `POST /admin/v1/orgs` | write |
