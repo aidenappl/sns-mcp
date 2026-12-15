@@ -1,0 +1,653 @@
+#!/usr/bin/env node
+// sns-mcp: an MCP server for SNS, appleby.cloud's push notification service
+// (sns.appleby.cloud, API at sns-api.appleby.cloud). NOT AWS SNS.
+//
+// One file, like monitor-mcp and lattice-mcp. Every tool is a row in TOOLS
+// naming the sns-api route it calls; test/parity.test.js fails when a route in
+// routes.json has neither a tool nor a documented reason in SKIPS. Every call
+// goes through api(), which unwraps sns-api's envelope and masks key material
+// (sanitise) before anything reaches a transcript.
+
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { z } from "zod";
+import { readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const pkg = JSON.parse(readFileSync(join(__dirname, "package.json"), "utf-8"));
+
+// --- Configuration ---
+//
+// SNS_API_TOKEN: an snp_ personal token (sns-web or POST
+//   /admin/v1/accounts/{account}/tokens). Its scopes (read, send:test, send,
+//   admin) intersected with the account's org roles decide what every tool
+//   may do; sns-api enforces it, this server never widens it.
+// SNS_API_URL: default https://sns-api.appleby.cloud.
+// SNS_ORG / SNS_APP: default org and app selectors (slug or id). Every tool
+//   that takes `org` or `app` can override them per call. /v1 tools send the
+//   app as X-SNS-App, which an snp_ token needs to name the app it acts on.
+
+export function config(env = process.env) {
+    return {
+        url: (env.SNS_API_URL || "https://sns-api.appleby.cloud").replace(/\/+$/, ""),
+        token: env.SNS_API_TOKEN || "",
+        org: env.SNS_ORG || "",
+        app: env.SNS_APP || "",
+    };
+}
+
+// --- Masking ---
+//
+// sns-api never returns a stored secret, but three writes return one once
+// (a minted sns_ key, a minted snp_ token) and a raw device token can come
+// back in an error message that quotes input. Anything that reaches a model's
+// context is in a transcript forever, so masking is central (in api(), for
+// every tool) and has no off switch.
+//
+// A secret is masked to its first 4 characters plus a fixed tail, so it stays
+// recognisable ("sns_**********") without disclosing its length.
+
+const SECRET_FIELDS = new Set([
+    "secret", "key", "token", "api_key", "private_key", "password",
+    "access_token", "refresh_token", "client_secret", "signing_secret",
+]);
+
+// A full sns_ or snp_ credential: the prefix plus 43 base64url characters.
+// The 8-character `prefix` sns-api lists keys and tokens by stays visible.
+const CREDENTIAL = /\b(sns|snp)_[A-Za-z0-9_-]{20,}/g;
+// A PEM block (an APNs .p8 key quoted back in an error).
+const PEM = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+
+export function mask(value) {
+    if (typeof value !== "string" || value === "") return value;
+    if (value.length < 6) return "**********";
+    return `${value.slice(0, 4)}**********`;
+}
+
+function scrub(s) {
+    return s.replace(PEM, "[private key removed]").replace(CREDENTIAL, (m) => mask(m));
+}
+
+// sanitise walks a decoded response and masks every credential: values of
+// SECRET_FIELDS (when they are strings; sns-api's `token` is also the name of
+// a token's metadata object, which is walked, not masked), and any string
+// anywhere that is a whole sns_/snp_ credential or a PEM private key.
+export function sanitise(node) {
+    if (typeof node === "string") return scrub(node);
+    if (node === null || typeof node !== "object") return node;
+    if (Array.isArray(node)) return node.map((v) => sanitise(v));
+    const out = {};
+    for (const [k, v] of Object.entries(node)) {
+        out[k] = SECRET_FIELDS.has(k) && typeof v === "string" ? mask(v) : sanitise(v);
+    }
+    return out;
+}
+
+// --- API ---
+
+const DEFAULT_MESSAGE = "request was successful";
+
+// unwrap turns sns-api's envelope into what a tool returns. Success:
+// {success, message, data} becomes data, with the message kept only when it
+// says something ("store the secret now ..."). Errors: {success: false, error,
+// error_message, error_code} keep their fields plus the HTTP status.
+export function unwrap(status, parsed, raw) {
+    if (status >= 200 && status < 300) {
+        if (parsed && typeof parsed === "object" && "success" in parsed && "data" in parsed) {
+            const msg = typeof parsed.message === "string" ? parsed.message : "";
+            return msg && msg !== DEFAULT_MESSAGE ? { message: msg, data: parsed.data } : parsed.data;
+        }
+        return parsed;
+    }
+    if (parsed && typeof parsed === "object") return { ...parsed, success: false, http_status: status };
+    return { success: false, http_status: status, error_message: raw ? String(raw).slice(0, 500) : `HTTP ${status}` };
+}
+
+// api is the one chokepoint: every tool's request goes through it, and its
+// answer is unwrapped and sanitised here, so a new tool is masked by default.
+export async function api(method, path, { query, body, app, headers } = {}, cfg = config(), fetchFn = fetch) {
+    let url;
+    try {
+        url = new URL(cfg.url + path);
+    } catch {
+        return { success: false, error: `SNS_API_URL is not a valid URL: ${cfg.url}` };
+    }
+    for (const [k, v] of Object.entries(query || {})) {
+        if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
+    }
+    const h = {
+        Authorization: `Bearer ${cfg.token}`,
+        "User-Agent": `sns-mcp/${pkg.version}`,
+        ...headers,
+    };
+    if (app) h["X-SNS-App"] = app;
+    const opts = { method, headers: h, signal: AbortSignal.timeout(30000) };
+    if (body !== undefined) {
+        h["Content-Type"] = "application/json";
+        opts.body = JSON.stringify(body);
+    }
+    try {
+        const res = await fetchFn(url.toString(), opts);
+        const raw = await res.text();
+        let parsed = null;
+        try { parsed = raw ? JSON.parse(raw) : null; } catch { parsed = null; }
+        return sanitise(unwrap(res.status, parsed, raw));
+    } catch (err) {
+        return sanitise({ success: false, error: String(err?.message || err) });
+    }
+}
+
+// --- Selectors ---
+
+class ToolError extends Error {}
+
+function pick(value, fallback, what) {
+    const v = (value || fallback || "").trim();
+    if (!v) throw new ToolError(`${what} is required: pass it, or set ${what === "org" ? "SNS_ORG" : "SNS_APP"}`);
+    return v;
+}
+
+const seg = (s) => encodeURIComponent(s);
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// --- Shared input fields ---
+
+const appArg = z.string().optional().describe("App slug or id. Default: SNS_APP. With an snp_ token, /v1 tools send it as X-SNS-App.");
+const orgArg = z.string().optional().describe("Org slug or id. Default: SNS_ORG.");
+const role = z.enum(["owner", "admin", "developer", "sender", "viewer"]);
+
+const content = z.object({
+    title: z.string().optional(),
+    subtitle: z.string().optional(),
+    body: z.string().optional(),
+    url: z.string().optional().describe("Opens on tap: a deep link or https URL."),
+    media: z.object({ type: z.enum(["image", "gif", "audio", "video"]), url: z.string() }).optional(),
+    actions: z.array(z.object({
+        id: z.string(), title: z.string(),
+        type: z.enum(["default", "destructive", "text_input", "auth_required"]).optional(),
+        url: z.string().optional(),
+    })).max(3).optional(),
+    thread_key: z.string().optional(),
+    collapse_key: z.string().optional(),
+    category: z.string().optional(),
+    data: z.record(z.string(), z.any()).optional().describe("App data delivered with the push. data.sns is reserved."),
+    ttl_seconds: z.number().int().min(0).max(2419200).optional(),
+    priority: z.enum(["high", "normal"]).optional(),
+    kind: z.enum(["alert", "background"]).optional(),
+    content_available: z.boolean().optional(),
+    badge: z.object({ set: z.number().int().optional(), increment: z.number().int().optional() }).optional(),
+    ios: z.object({
+        interruption_level: z.enum(["passive", "active", "time-sensitive", "critical"]).optional(),
+        relevance_score: z.number().min(0).max(1).optional(),
+        sound: z.string().optional(),
+        summary_arg: z.string().optional(),
+    }).optional(),
+}).describe("The platform-neutral message (sns-api README, \"Send\"). An alert needs a title or body.");
+
+// --- Annotations ---
+
+const READ = { readOnlyHint: true, openWorldHint: false };
+const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const IDEMPOTENT_WRITE = { ...WRITE, idempotentHint: true };
+const DESTRUCTIVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
+// Reaches outside SNS: pushes to real devices, or calls Apple or OneSignal.
+const OUTWARD = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+
+// --- Tools ---
+//
+// Each tool names the sns-api route it calls (`route`, "METHOD /template",
+// exactly as routes.json lists it). Several tools may share a route
+// (sns_send and sns_send_test). `run(args, ctx)` builds the request;
+// ctx = { api, cfg } so tests can run tools against a fake API.
+
+export const TOOLS = [
+    // ---- Health and identity ----
+    {
+        name: "sns_health", route: "GET /healthcheck", annotations: READ,
+        description: "SNS health (no auth): database reachable, queue_due (deliveries due now, across every app) and the running version. Start here when sends look stuck.",
+        input: {},
+        run: (_, { api }) => api("GET", "/healthcheck"),
+    },
+    {
+        name: "sns_me", route: "GET /admin/v1/me", annotations: READ,
+        description: "Who this token is: the actor and account, whether it is a platform admin, and each org it reaches with its role and the permissions this token has there (its role intersected with the token's scopes). Check this before any write to know what the token may do.",
+        input: {},
+        run: (_, { api }) => api("GET", "/admin/v1/me"),
+    },
+
+    // ---- Messages (/v1, app-scoped) ----
+    {
+        name: "sns_send", route: "POST /v1/messages", annotations: OUTWARD,
+        description: "Send a push to a REAL audience: users by external id, or more than a handful of subscriptions. ASK-FIRST: never call this without the user approving the exact target and content in this conversation, and pass confirm: true only then. Needs the token's `send` scope. For trying a message on your own devices use sns_send_test. Pass an idempotency_key so a retry can't send twice.",
+        input: {
+            app: appArg,
+            external_ids: z.array(z.string()).optional().describe("The app's own user ids. Exactly one of external_ids or subscription_ids."),
+            subscription_ids: z.array(z.string()).optional().describe("SNS subscription ids."),
+            content,
+            idempotency_key: z.string().optional().describe("Sent as Idempotency-Key: the same key returns the first send's result (duplicate: true)."),
+            confirm: z.boolean().optional().describe("Must be true: the user approved this exact send."),
+        },
+        run: (a, { api, cfg }) => {
+            if (a.confirm !== true) throw new ToolError("sns_send reaches real devices: get the user's approval for this target and content, then call again with confirm: true (or use sns_send_test for up to 10 of your own subscription ids)");
+            const target = targetOf(a);
+            return api("POST", "/v1/messages", {
+                app: pick(a.app, cfg.app, "app"),
+                body: { target, content: a.content },
+                headers: a.idempotency_key ? { "Idempotency-Key": a.idempotency_key } : undefined,
+            });
+        },
+    },
+    {
+        name: "sns_send_test", route: "POST /v1/messages", annotations: OUTWARD,
+        description: "Send a test push to at most 10 subscriptions by id (your own test devices). Allowed with the `send:test` scope; no confirmation needed beyond knowing the ids are test devices. Find ids with sns_list_user_subscriptions.",
+        input: {
+            app: appArg,
+            subscription_ids: z.array(z.string()).min(1).max(10).describe("1 to 10 SNS subscription ids."),
+            content,
+            idempotency_key: z.string().optional(),
+        },
+        run: (a, { api, cfg }) => {
+            if (!Array.isArray(a.subscription_ids) || a.subscription_ids.length < 1 || a.subscription_ids.length > 10) {
+                throw new ToolError("sns_send_test targets 1 to 10 subscription_ids; a larger audience is sns_send, which is ask-first");
+            }
+            return api("POST", "/v1/messages", {
+                app: pick(a.app, cfg.app, "app"),
+                body: { target: { subscription_ids: a.subscription_ids }, content: a.content },
+                headers: a.idempotency_key ? { "Idempotency-Key": a.idempotency_key } : undefined,
+            });
+        },
+    },
+    {
+        name: "sns_get_message", route: "GET /v1/messages/{id}", annotations: READ,
+        description: "A sent message: its content, recipients, delivery counts by status, and its first deliveries with each one's status, outcome, attempts, environment and the provider's status and reason (e.g. APNs BadDeviceToken). Provider-level only: received, opened and button taps are not tracked yet (APL-628).",
+        input: {
+            app: appArg,
+            id: z.string().describe("Message id (from sns_send's answer)."),
+            limit: z.number().int().min(1).max(500).optional().describe("How many deliveries to list (server default when omitted)."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/v1/messages/${seg(a.id)}`, { app: pick(a.app, cfg.app, "app"), query: { limit: a.limit } }),
+    },
+
+    // ---- Subscriptions and users (/v1, app-scoped) ----
+    {
+        name: "sns_get_subscription", route: "GET /v1/subscriptions/{ref}", annotations: READ,
+        description: "One subscription by id: platform, environment, payload format, status (active or invalid, with the provider's reason), opt-in, owner and timestamps. The route also accepts a raw device token; this tool takes ids only, so tokens never enter a transcript.",
+        input: { app: appArg, id: z.string().describe("Subscription id (a UUID).") },
+        run: (a, { api, cfg }) => {
+            requireUUID(a.id, "id");
+            return api("GET", `/v1/subscriptions/${seg(a.id)}`, { app: pick(a.app, cfg.app, "app") });
+        },
+    },
+    {
+        name: "sns_delete_subscription", route: "DELETE /v1/subscriptions/{ref}", annotations: DESTRUCTIVE,
+        description: "Remove a subscription by id (a logout or a rotated token). Not recoverable: the device registers again on next launch. Needs manage-app permission (token scope admin). Confirm with the user first.",
+        input: { app: appArg, id: z.string().describe("Subscription id (a UUID).") },
+        run: (a, { api, cfg }) => {
+            requireUUID(a.id, "id");
+            return api("DELETE", `/v1/subscriptions/${seg(a.id)}`, { app: pick(a.app, cfg.app, "app") });
+        },
+    },
+    {
+        name: "sns_list_user_subscriptions", route: "GET /v1/users/{external_id}/subscriptions", annotations: READ,
+        description: "A user's subscriptions (by the app's external id): the answer to \"why didn't user X get the push\". Shows each one's status, environment and invalid reason.",
+        input: { app: appArg, external_id: z.string().describe("The app's user id.") },
+        run: (a, { api, cfg }) => api("GET", `/v1/users/${seg(a.external_id)}/subscriptions`, { app: pick(a.app, cfg.app, "app") }),
+    },
+    {
+        name: "sns_delete_user", route: "DELETE /v1/users/{external_id}", annotations: DESTRUCTIVE,
+        description: "Delete a user with their devices and subscriptions (account deletion). Not recoverable. Needs manage-app permission (token scope admin). Ask-first.",
+        input: { app: appArg, external_id: z.string() },
+        run: (a, { api, cfg }) => api("DELETE", `/v1/users/${seg(a.external_id)}`, { app: pick(a.app, cfg.app, "app") }),
+    },
+    {
+        name: "sns_app_overview", route: "GET /v1/app", annotations: READ,
+        description: "The app this token acts on under /v1 (SNS_APP or `app`) with its subscription counts by platform and status. Quick reachability check for one app.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", "/v1/app", { app: pick(a.app, cfg.app, "app") }),
+    },
+
+    // ---- Orgs, members, invites (admin) ----
+    {
+        name: "sns_list_orgs", route: "GET /admin/v1/orgs", annotations: READ,
+        description: "Orgs this token can see (every org for a platform admin).",
+        input: {},
+        run: (_, { api }) => api("GET", "/admin/v1/orgs"),
+    },
+    {
+        name: "sns_create_org", route: "POST /admin/v1/orgs", annotations: WRITE,
+        description: "Create an org (platform admins only). Audited.",
+        input: { slug: z.string(), name: z.string() },
+        run: (a, { api }) => api("POST", "/admin/v1/orgs", { body: { slug: a.slug, name: a.name } }),
+    },
+    {
+        name: "sns_list_members", route: "GET /admin/v1/orgs/{org}/members", annotations: READ,
+        description: "An org's members and their roles (owner, admin, developer, sender, viewer).",
+        input: { org: orgArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/members`),
+    },
+    {
+        name: "sns_set_member", route: "PUT /admin/v1/orgs/{org}/members/{account}", annotations: IDEMPOTENT_WRITE,
+        description: "Add an account to an org or change its role. Needs org-manage permission. Audited.",
+        input: { org: orgArg, account: z.string().describe("Account id or email."), role },
+        run: (a, { api, cfg }) => api("PUT", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/members/${seg(a.account)}`, { body: { role: a.role } }),
+    },
+    {
+        name: "sns_remove_member", route: "DELETE /admin/v1/orgs/{org}/members/{account}", annotations: DESTRUCTIVE,
+        description: "Remove an account from an org. Needs org-manage permission. Confirm with the user first.",
+        input: { org: orgArg, account: z.string().describe("Account id or email.") },
+        run: (a, { api, cfg }) => api("DELETE", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/members/${seg(a.account)}`),
+    },
+    {
+        name: "sns_list_invites", route: "GET /admin/v1/orgs/{org}/invites", annotations: READ,
+        description: "An org's open invites.",
+        input: { org: orgArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/invites`),
+    },
+    {
+        name: "sns_create_invite", route: "POST /admin/v1/orgs/{org}/invites", annotations: WRITE,
+        description: "Invite an email to an org with a role. Accepted when an account with that email is created or approved. Needs org-manage permission.",
+        input: { org: orgArg, email: z.string(), role, expires_in_days: z.number().int().positive().optional() },
+        run: (a, { api, cfg }) => api("POST", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/invites`, {
+            body: { email: a.email, role: a.role, expires_in_days: a.expires_in_days },
+        }),
+    },
+    {
+        name: "sns_revoke_invite", route: "DELETE /admin/v1/orgs/{org}/invites/{id}", annotations: DESTRUCTIVE,
+        description: "Revoke an open invite.",
+        input: { org: orgArg, id: z.string() },
+        run: (a, { api, cfg }) => api("DELETE", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}/invites/${seg(a.id)}`),
+    },
+
+    // ---- Apps (admin) ----
+    {
+        name: "sns_list_apps", route: "GET /admin/v1/apps", annotations: READ,
+        description: "Apps in the orgs this token can see, optionally one org's.",
+        input: { org: z.string().optional().describe("Only this org (slug or id). Default: SNS_ORG if set, else every visible org.") },
+        run: (a, { api, cfg }) => api("GET", "/admin/v1/apps", { query: { org: a.org || cfg.org } }),
+    },
+    {
+        name: "sns_create_app", route: "POST /admin/v1/apps", annotations: WRITE,
+        description: "Create an app in an org. Needs org-manage permission. Add the iOS topic here or later with sns_set_platform; upload APNs credentials through sns-web (key material never goes through this server).",
+        input: {
+            org: orgArg, slug: z.string(), name: z.string(),
+            default_payload_format: z.enum(["sns", "onesignal"]).optional().describe("Default sns. onesignal is for builds still shipping the OneSignal SDK."),
+            ios_topic: z.string().optional().describe("The iOS bundle id (APNs topic)."),
+        },
+        run: (a, { api, cfg }) => api("POST", "/admin/v1/apps", {
+            body: { org: pick(a.org, cfg.org, "org"), slug: a.slug, name: a.name, default_payload_format: a.default_payload_format, ios_topic: a.ios_topic },
+        }),
+    },
+    {
+        name: "sns_get_app", route: "GET /admin/v1/apps/{app}", annotations: READ,
+        description: "One app with its platforms and subscription counts.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}`),
+    },
+    {
+        name: "sns_set_platform", route: "PUT /admin/v1/apps/{app}/platforms/{platform}", annotations: IDEMPOTENT_WRITE,
+        description: "Set a platform's config on an app. v1 supports ios with the APNs topic (the bundle id). Needs manage-app permission.",
+        input: { app: appArg, platform: z.enum(["ios"]), topic: z.string().describe("APNs topic: the app's bundle id.") },
+        run: (a, { api, cfg }) => api("PUT", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/platforms/${seg(a.platform)}`, { body: { topic: a.topic } }),
+    },
+    {
+        name: "sns_list_credentials", route: "GET /admin/v1/apps/{app}/credentials", annotations: READ,
+        description: "An app's APNs credentials (never the key itself): key id, team, environment, scope, active, last verified and last error. A credential_error delivery outcome points here.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/credentials`),
+    },
+    {
+        name: "sns_verify_credential", route: "POST /admin/v1/apps/{app}/credentials/{id}/verify", annotations: OUTWARD,
+        description: "Re-run the APNs check on a stored credential (calls Apple). Updates last_verified_at / last_error.",
+        input: { app: appArg, id: z.string().describe("Credential id.") },
+        run: (a, { api, cfg }) => api("POST", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/credentials/${seg(a.id)}/verify`),
+    },
+    {
+        name: "sns_deactivate_credential", route: "DELETE /admin/v1/apps/{app}/credentials/{id}", annotations: DESTRUCTIVE,
+        description: "Stop using a credential (the row is kept). If it is the app's only active one for an environment, pushes there fail with no_credential. Confirm with the user first.",
+        input: { app: appArg, id: z.string().describe("Credential id.") },
+        run: (a, { api, cfg }) => api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/credentials/${seg(a.id)}`),
+    },
+    {
+        name: "sns_list_keys", route: "GET /admin/v1/apps/{app}/keys", annotations: READ,
+        description: "An app's sns_ server keys by name and 8-character prefix, with last use and revocation. Minting is not available here (the secret would enter the transcript): use sns-web.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/keys`),
+    },
+    {
+        name: "sns_revoke_key", route: "DELETE /admin/v1/apps/{app}/keys/{id}", annotations: DESTRUCTIVE,
+        description: "Revoke an sns_ server key. The backend using it stops sending at once. Ask-first.",
+        input: { app: appArg, id: z.string().describe("Key id.") },
+        run: (a, { api, cfg }) => api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/keys/${seg(a.id)}`),
+    },
+    {
+        name: "sns_get_onesignal_sync", route: "GET /admin/v1/apps/{app}/onesignal-sync", annotations: READ,
+        description: "Transition only (APL-618): the app's latest OneSignal export import (counts, errors) and the next scheduled one.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/onesignal-sync`),
+    },
+    {
+        name: "sns_run_onesignal_sync", route: "POST /admin/v1/apps/{app}/onesignal-sync", annotations: OUTWARD,
+        description: "Transition only (APL-618): import the app's OneSignal export now (calls OneSignal). Safe to repeat: imports never duplicate or undo first-hand data.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("POST", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/onesignal-sync`),
+    },
+
+    // ---- Accounts and personal tokens (admin) ----
+    {
+        name: "sns_list_accounts", route: "GET /admin/v1/accounts", annotations: READ,
+        description: "SNS accounts (platform admins see all; others see themselves). Pending accounts signed in through SSO and wait for approval or an invite.",
+        input: {},
+        run: (_, { api }) => api("GET", "/admin/v1/accounts"),
+    },
+    {
+        name: "sns_create_account", route: "POST /admin/v1/accounts", annotations: WRITE,
+        description: "Create an account (platform admins only). Accepts every open invite for the email.",
+        input: {
+            email: z.string(), name: z.string().optional(),
+            status: z.enum(["pending", "active", "disabled"]).optional(),
+            platform_admin: z.boolean().optional(),
+        },
+        run: (a, { api }) => api("POST", "/admin/v1/accounts", { body: { email: a.email, name: a.name, status: a.status, platform_admin: a.platform_admin } }),
+    },
+    {
+        name: "sns_get_account", route: "GET /admin/v1/accounts/{account}", annotations: READ,
+        description: "One account by id or email.",
+        input: { account: z.string().describe("Account id or email.") },
+        run: (a, { api }) => api("GET", `/admin/v1/accounts/${seg(a.account)}`),
+    },
+    {
+        name: "sns_update_account", route: "PATCH /admin/v1/accounts/{account}", annotations: IDEMPOTENT_WRITE,
+        description: "Approve, disable or rename an account, or change platform admin (platform admins only). Approving accepts the email's open invites.",
+        input: {
+            account: z.string().describe("Account id or email."),
+            name: z.string().optional(),
+            status: z.enum(["pending", "active", "disabled"]).optional(),
+            platform_admin: z.boolean().optional(),
+        },
+        run: (a, { api }) => api("PATCH", `/admin/v1/accounts/${seg(a.account)}`, { body: { name: a.name, status: a.status, platform_admin: a.platform_admin } }),
+    },
+    {
+        name: "sns_list_tokens", route: "GET /admin/v1/accounts/{account}/tokens", annotations: READ,
+        description: "An account's snp_ personal tokens by name, prefix and scopes, with expiry and last use. Minting is not available here (the secret would enter the transcript): use sns-web.",
+        input: { account: z.string().describe("Account id or email.") },
+        run: (a, { api }) => api("GET", `/admin/v1/accounts/${seg(a.account)}/tokens`),
+    },
+    {
+        name: "sns_revoke_token", route: "DELETE /admin/v1/accounts/{account}/tokens/{id}", annotations: DESTRUCTIVE,
+        description: "Revoke an snp_ personal token. Revoking the token this server uses ends its access. Ask-first.",
+        input: { account: z.string().describe("Account id or email."), id: z.string().describe("Token id.") },
+        run: (a, { api }) => api("DELETE", `/admin/v1/accounts/${seg(a.account)}/tokens/${seg(a.id)}`),
+    },
+
+    // ---- Audit ----
+    {
+        name: "sns_list_audit", route: "GET /admin/v1/audit", annotations: READ,
+        description: "The audit log, newest first: who changed what (credentials, keys, members, apps, accounts). Page with `before` (the last entry's id).",
+        input: {
+            org: z.string().optional().describe("Only this org. Default: SNS_ORG if set."),
+            app: z.string().optional().describe("Only this app."),
+            before: z.number().int().optional().describe("Entries older than this id."),
+            limit: z.number().int().min(1).max(500).optional(),
+        },
+        run: (a, { api, cfg }) => api("GET", "/admin/v1/audit", { query: { org: a.org || cfg.org, app: a.app, before: a.before, limit: a.limit } }),
+    },
+];
+
+// Routes with no tool, and why. test/parity.test.js fails on a route in
+// routes.json that is in neither TOOLS nor here, and on a skip for a route
+// sns-api no longer serves.
+export const SKIPS = {
+    "HEAD /healthcheck": "same answer as GET /healthcheck (sns_health); Lattice's probe",
+    "POST /v1/compat/onesignal/notifications": "OneSignal compat endpoint: for backends mid-migration, answers in OneSignal's shape; agents send with sns_send / sns_send_test",
+    "POST /v1/subscriptions/import": "OneSignal CSV import: a file upload, transitional; the hourly sync (sns_run_onesignal_sync) covers agents' needs",
+    "PUT /v1/subscriptions": "device-facing: registers a raw device token, sent by backends and the SDK. Tokens never pass through an agent",
+    "POST /v1/subscriptions/batch": "device-facing: registers raw device tokens in bulk (backfills). Tokens never pass through an agent",
+    "POST /admin/v1/apps/{app}/keys": "token minting: the new sns_ key would enter the transcript. Mint in sns-web",
+    "POST /admin/v1/accounts/{account}/tokens": "token minting: the new snp_ token would enter the transcript. Mint in sns-web",
+    "POST /admin/v1/apps/{app}/credentials": "uploads an APNs .p8 private key: key material never passes through an agent. Upload in sns-web",
+};
+
+function targetOf(a) {
+    const ext = a.external_ids?.length ? a.external_ids : null;
+    const subs = a.subscription_ids?.length ? a.subscription_ids : null;
+    if (!!ext === !!subs) throw new ToolError("pass exactly one of external_ids or subscription_ids");
+    return ext ? { external_ids: ext } : { subscription_ids: subs };
+}
+
+function requireUUID(v, what) {
+    if (!UUID.test(v || "")) throw new ToolError(`${what} must be a subscription id (a UUID); raw device tokens are not accepted here`);
+}
+
+// runTool runs one tool with argument errors answered as tool errors.
+export async function runTool(tool, args, ctx) {
+    try {
+        return await tool.run(args || {}, ctx);
+    } catch (err) {
+        if (err instanceof ToolError) return { success: false, error: err.message };
+        throw err;
+    }
+}
+
+// --- Server instructions and prompts ---
+
+export const SERVER_INSTRUCTIONS = `SNS is appleby.cloud's push notification service (sns.appleby.cloud). It is NOT AWS SNS: never use AWS docs or the aws CLI for it.
+
+- Tenancy: org -> app -> users (the app's external ids) -> subscriptions (push channels). /v1 tools act on one app: \`app\` or SNS_APP, sent as X-SNS-App. Admin tools take \`org\`/\`app\` (default SNS_ORG/SNS_APP). An org or app outside this token's reach answers 404, a missing permission 403.
+- Know your token: sns_me lists its orgs with role and permissions (token scopes: read, send:test, send, admin). sns-api enforces them; a 403 means the token can't, not that SNS is broken.
+- Sending is ask-first. sns_send reaches real people: only with the user's approval of the exact target and content, and confirm: true. sns_send_test (1-10 subscription ids, the send:test scope) is for the user's own test devices. Always pass an idempotency_key so a retry can't double-send.
+- Destructive tools (delete user/subscription, revoke key/token/invite, deactivate credential, remove member) need the user's go-ahead.
+- Delivery questions: sns_get_message (counts, per-delivery outcome and the provider's reason), sns_list_user_subscriptions (a user's channels, invalid reasons), sns_list_credentials (APNs key errors), sns_health (queue backlog). Outcomes: accepted, invalid_token, credential_error, payload_error, retry, expired, no_credential.
+- Not tracked yet (APL-628): received, opened, button taps, outcomes, funnels. SNS sees only what APNs answers. Say "not tracked", never "0 opened".
+- Secrets never pass through here: minting keys/tokens, uploading APNs keys and registering raw device tokens are not tools (use sns-web). Masked values (sns_**********) are deliberate.
+
+Prompts: check (platform health), trace (one message or one user's push path), report (an app's state), send-test (a test push to your own devices).`;
+
+function userPrompt(body) {
+    return { messages: [{ role: "user", content: { type: "text", text: body } }] };
+}
+
+export const PROMPTS = [
+    {
+        name: "check",
+        title: "Check SNS",
+        description: "Is SNS healthy: API and database, queue backlog, credentials with errors, and the OneSignal sync. Read-only.",
+        args: { app: z.string().optional().describe("Limit the credential and sync checks to one app (slug or id).") },
+        build: ({ app }) => userPrompt(`Check SNS${app ? ` for app \`${app}\`` : ""}. Read-only: call no write tool.
+
+1. sns_health: database reachable? queue_due (deliveries due now) above a few hundred means the worker is behind.
+2. sns_me: which account and scopes this check runs as.
+3. ${app ? `sns_get_app { app: "${app}" }` : "sns_list_apps, then for each app"}: sns_list_credentials. Flag any credential that is inactive, has last_error, or hasn't verified in 30 days. An app with no active APNs credential for production can't deliver.
+4. sns_get_onesignal_sync per app that has one (transition only): flag errors or a run older than twice its interval.
+
+Report one line first: "SNS healthy" or what is wrong, then a short table per app (credentials, sync), then anything to act on. Suggest fixes; don't make them.`),
+    },
+    {
+        name: "trace",
+        title: "Trace a push",
+        description: "Follow one message (by id) or one user (by external id) through SNS: targeting, deliveries and APNs's answers. Read-only.",
+        args: {
+            message_id: z.string().optional().describe("A message id from a send."),
+            external_id: z.string().optional().describe("The app's user id."),
+            app: z.string().optional().describe("App slug or id (default SNS_APP)."),
+        },
+        build: ({ message_id, external_id, app }) => userPrompt(`Trace ${message_id ? `message \`${message_id}\`` : `pushes to user \`${external_id || "?"}\``}${app ? ` in app \`${app}\`` : ""}. Read-only.
+
+${message_id ? `1. sns_get_message { id: "${message_id}"${app ? `, app: "${app}"` : ""}, limit: 100 }: recipients, counts by status, and per delivery: outcome, attempts, environment, provider_status and provider_reason.
+2. For failed deliveries, group by outcome. invalid_token: the device uninstalled or the token rotated (the subscription is now invalid). credential_error / no_credential: check sns_list_credentials. payload_error: the content is too big or malformed. expired: the queue was behind (sns_health).
+3. If external_ids_without_subscriptions was high at send time, those users have no channel: check one with sns_list_user_subscriptions.` : `1. sns_list_user_subscriptions { external_id: "${external_id || ""}"${app ? `, app: "${app}"` : ""} }: every channel, its status, environment and invalid_reason. No active subscription means SNS cannot reach the user.
+2. For a recent message to them, sns_get_message and find their deliveries.`}
+
+What SNS cannot tell you yet (APL-628): whether the device received, showed or opened the push, or tapped a button. SNS sees only APNs's answer; "accepted" means Apple took it, not that the user saw it. Say so in the report instead of guessing.
+
+Report: the path (target -> subscriptions -> deliveries -> APNs answer), where it stopped, and the likely fix.`),
+    },
+    {
+        name: "report",
+        title: "App report",
+        description: "An app's state: platforms, credentials, subscription counts, keys and recent admin activity. Read-only.",
+        args: { app: z.string().optional().describe("App slug or id (default SNS_APP).") },
+        build: ({ app }) => userPrompt(`Report on SNS app ${app ? `\`${app}\`` : "(SNS_APP)"}. Read-only.
+
+In parallel: sns_get_app, sns_app_overview (subscription counts), sns_list_credentials, sns_list_keys, sns_list_audit { app, limit: 20 }${app ? ` (app: "${app}")` : ""}.
+
+Report: platforms and topic; subscriptions by status (active vs invalid; a high invalid share means stale tokens); credentials (active, last verified, errors); server keys (unused for 30+ days, never used); the last admin changes.
+
+Not available yet (APL-628): opens, button taps, outcomes, funnels, growth and permission rates. Say "not tracked yet" for those rather than leaving them out silently.`),
+    },
+    {
+        name: "send-test",
+        title: "Send a test push",
+        description: "Send a test push to your own devices (1-10 subscription ids) after confirming the content.",
+        args: {
+            external_id: z.string().optional().describe("Your own user id in the app, to find your test devices."),
+            app: z.string().optional().describe("App slug or id (default SNS_APP)."),
+            title: z.string().optional(),
+            body: z.string().optional(),
+        },
+        build: ({ external_id, app, title, body }) => userPrompt(`Send a test push${app ? ` in app \`${app}\`` : ""}.
+
+1. Find the target: ${external_id ? `sns_list_user_subscriptions { external_id: "${external_id}" }` : "ask me for my external id, then sns_list_user_subscriptions"} and take the ACTIVE subscriptions (at most 10). Confirm with me that they are my own test devices.
+2. Show me the content${title || body ? ` (title: ${JSON.stringify(title || "")}, body: ${JSON.stringify(body || "")})` : ""} and wait for my OK.
+3. sns_send_test with those subscription_ids and a fresh idempotency_key. Never use sns_send for this.
+4. sns_get_message on the returned id: report each delivery's outcome. "accepted" means APNs took it; whether it showed on the device isn't tracked yet (APL-628), so ask me.`),
+    },
+];
+
+// --- Server ---
+
+export function buildServer(cfg = config(), fetchFn = fetch) {
+    const server = new McpServer({ name: "sns", version: pkg.version }, { instructions: SERVER_INSTRUCTIONS });
+    const ctx = { cfg, api: (m, p, o) => api(m, p, o, cfg, fetchFn) };
+    for (const t of TOOLS) {
+        server.registerTool(t.name, {
+            title: t.name,
+            description: `${t.description}\n\nRoute: ${t.route}`,
+            inputSchema: t.input,
+            annotations: t.annotations,
+        }, async (args) => ({ content: [{ type: "text", text: JSON.stringify(await runTool(t, args, ctx), null, 2) }] }));
+    }
+    for (const p of PROMPTS) {
+        server.registerPrompt(p.name, { title: p.title, description: p.description, argsSchema: p.args }, (args) => p.build(args || {}));
+    }
+    return server;
+}
+
+function isMain() {
+    try {
+        return process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+        return false;
+    }
+}
+
+if (isMain()) {
+    const cfg = config();
+    if (!cfg.token) {
+        console.error("SNS_API_TOKEN is required: an snp_ personal token (mint one in sns-web).");
+        process.exit(1);
+    }
+    await buildServer(cfg).connect(new StdioServerTransport());
+}

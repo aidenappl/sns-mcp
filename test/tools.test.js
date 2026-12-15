@@ -1,0 +1,68 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TOOLS, runTool } from "../index.js";
+
+const tool = (n) => TOOLS.find((t) => t.name === n);
+function fake(cfg = { org: "appleby", app: "ledger" }) {
+    const calls = [];
+    return { calls, ctx: { cfg, api: async (m, p, o) => { calls.push({ m, p, o }); return { ok: true }; } } };
+}
+const msg = { title: "t", body: "b" };
+
+test("sns_send refuses without confirm: true and never calls the API", async () => {
+    const { calls, ctx } = fake();
+    const out = await runTool(tool("sns_send"), { external_ids: ["u1"], content: msg }, ctx);
+    assert.equal(out.success, false);
+    assert.match(out.error, /confirm: true/);
+    assert.equal(calls.length, 0);
+});
+
+test("sns_send with confirm sends one target, the app header and the idempotency key", async () => {
+    const { calls, ctx } = fake();
+    await runTool(tool("sns_send"), { external_ids: ["u1"], content: msg, confirm: true, idempotency_key: "k1" }, ctx);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].p, "/v1/messages");
+    assert.deepEqual(calls[0].o.body.target, { external_ids: ["u1"] });
+    assert.equal(calls[0].o.app, "ledger");
+    assert.equal(calls[0].o.headers["Idempotency-Key"], "k1");
+    const both = await runTool(tool("sns_send"), { external_ids: ["u1"], subscription_ids: ["s"], content: msg, confirm: true }, ctx);
+    assert.match(both.error, /exactly one/);
+});
+
+test("sns_send_test allows 1-10 subscription ids only", async () => {
+    const { calls, ctx } = fake();
+    const ids = Array.from({ length: 11 }, (_, i) => `id-${i}`);
+    assert.equal((await runTool(tool("sns_send_test"), { subscription_ids: ids, content: msg }, ctx)).success, false);
+    assert.equal((await runTool(tool("sns_send_test"), { subscription_ids: [], content: msg }, ctx)).success, false);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_send_test"), { subscription_ids: ids.slice(0, 10), content: msg }, ctx);
+    assert.deepEqual(calls[0].o.body.target, { subscription_ids: ids.slice(0, 10) });
+});
+
+test("subscription lookups take ids, never raw tokens", async () => {
+    const { calls, ctx } = fake();
+    const out = await runTool(tool("sns_get_subscription"), { id: "a".repeat(64) }, ctx);
+    assert.match(out.error, /UUID/);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_get_subscription"), { id: "0190c5a2-1b2c-7d3e-8f40-123456789abc" }, ctx);
+    assert.equal(calls[0].p, "/v1/subscriptions/0190c5a2-1b2c-7d3e-8f40-123456789abc");
+});
+
+test("org and app selectors default from config and can be overridden", async () => {
+    const { calls, ctx } = fake();
+    await runTool(tool("sns_list_members"), {}, ctx);
+    await runTool(tool("sns_list_members"), { org: "trailblaze" }, ctx);
+    await runTool(tool("sns_get_app"), {}, ctx);
+    assert.equal(calls[0].p, "/admin/v1/orgs/appleby/members");
+    assert.equal(calls[1].p, "/admin/v1/orgs/trailblaze/members");
+    assert.equal(calls[2].p, "/admin/v1/apps/ledger");
+    const none = fake({ org: "", app: "" });
+    const out = await runTool(tool("sns_list_members"), {}, none.ctx);
+    assert.match(out.error, /SNS_ORG/);
+});
+
+test("path segments are escaped", async () => {
+    const { calls, ctx } = fake();
+    await runTool(tool("sns_list_user_subscriptions"), { external_id: "a/b?c" }, ctx);
+    assert.equal(calls[0].p, "/v1/users/a%2Fb%3Fc/subscriptions");
+});
