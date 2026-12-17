@@ -4,6 +4,7 @@
     "DELETE /admin/v1/apps/{app}/credentials/{id}",
     "DELETE /admin/v1/apps/{app}/identity-keys/{kid}",
     "DELETE /admin/v1/apps/{app}/keys/{id}",
+    "DELETE /admin/v1/apps/{app}/subscriptions/{id}/test",
     "DELETE /admin/v1/orgs/{org}/invites/{id}",
     "DELETE /admin/v1/orgs/{org}/members/{account}",
     "DELETE /v1/subscriptions/{ref}",
@@ -57,6 +58,7 @@
     "POST /admin/v1/apps/{app}/credentials/{id}/verify",
     "POST /admin/v1/apps/{app}/identity-keys",
     "POST /admin/v1/apps/{app}/keys",
+    "POST /admin/v1/apps/{app}/messages",
     "POST /admin/v1/apps/{app}/onesignal-sync",
     "POST /admin/v1/orgs",
     "POST /admin/v1/orgs/{org}/invites",
@@ -75,8 +77,9 @@
     "POST /v1/subscriptions/batch",
     "POST /v1/subscriptions/import",
     "PUT /admin/v1/apps/{app}/platforms/{platform}",
+    "PUT /admin/v1/apps/{app}/subscriptions/{id}/test",
     "PUT /admin/v1/orgs/{org}/members/{account}",
     "PUT /v1/subscriptions"
   ],
-  "source": "aidenappl/sns-api@b587b2042fe6"
+  "source": "aidenappl/sns-api@2b69877afa2d"
 }

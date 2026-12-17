@@ -53,8 +53,17 @@ APL-625, in agent-config.
   `confirm: true`, and its description and the server instructions say to get the
   user's approval of the exact target and content first. It needs the `send` scope.
   `sns_send_test` takes 1 to 10 subscription ids and works with `send:test`
-  (sns-api allows a `send:test` token at most 10 `subscription_ids`). Both pass an
+  (sns-api allows a `send:test` token at most 10 `subscription_ids`, and since
+  APL-762 only subscriptions marked as test devices). `sns_admin_send` is the
+  dashboard's send (APL-763): `mode: "test"` takes 1 to 10 test-device ids;
+  `mode: "real"` is ask-first like `sns_send`, and the tool refuses it without
+  `confirm`, which sns-api requires to be the app's slug. All three pass an
   optional `idempotency_key` as `Idempotency-Key`.
+- **Test devices (APL-762).** `sns_mark_test_subscription` widens what every
+  `send:test` token in the app can reach, so its description says to mark only
+  the user's own devices with their go-ahead. Both mark tools take subscription
+  ids (UUIDs) only. Unmarking is a `DELETE`, so it is annotated destructive,
+  though the subscription stays.
 - **Annotations:** every tool sets `readOnlyHint` and `openWorldHint`; writes also
   set `destructiveHint` and `idempotentHint`. Read tools are exactly the `GET`
   routes; every `DELETE` is destructive. Open-world means the call reaches outside
@@ -136,7 +145,10 @@ the skip, update the tables below, and `npm test`.
 | `sns_list_users` | `GET /admin/v1/apps/{app}/users` | read |
 | `sns_get_device` | `GET /admin/v1/apps/{app}/devices/{id}` | read |
 | `sns_list_subscriptions` | `GET /admin/v1/apps/{app}/subscriptions` | read |
+| `sns_mark_test_subscription` | `PUT /admin/v1/apps/{app}/subscriptions/{id}/test` | write |
+| `sns_unmark_test_subscription` | `DELETE /admin/v1/apps/{app}/subscriptions/{id}/test` | destructive |
 | `sns_list_messages` | `GET /admin/v1/apps/{app}/messages` | read |
+| `sns_admin_send` | `POST /admin/v1/apps/{app}/messages` | write, open-world |
 | `sns_get_message_funnel` | `GET /admin/v1/apps/{app}/messages/{id}/funnel` | read |
 | `sns_list_deliveries` | `GET /admin/v1/apps/{app}/messages/{id}/deliveries` | read |
 | `sns_list_outcomes` | `GET /admin/v1/apps/{app}/outcomes` | read |
@@ -186,7 +198,7 @@ the skip, update the tables below, and `npm test`.
 | `check` | Platform health: API and DB, queue backlog, credential errors, OneSignal sync. Read-only |
 | `trace` | One message or one user's push path to APNs's answer, and what isn't tracked yet. Read-only |
 | `report` | An app's platforms, subscriptions, credentials, keys and recent audit; names what isn't tracked yet. Read-only |
-| `send-test` | A confirmed test push to your own devices through `sns_send_test` |
+| `send-test` | A confirmed test push to your own devices through `sns_send_test`, finding them with `sns_list_subscriptions is_test: true` |
 
 ## Commands
 
