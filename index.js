@@ -350,6 +350,18 @@ export const TOOLS = [
 
     // ---- Orgs, members, invites (admin) ----
     {
+        name: "sns_get_org", route: "GET /admin/v1/orgs/{org}", annotations: READ,
+        description: "One org: name, slug and your role in it.",
+        input: { org: orgArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}`),
+    },
+    {
+        name: "sns_update_org", route: "PATCH /admin/v1/orgs/{org}", annotations: IDEMPOTENT_WRITE,
+        description: "Rename an org (the slug never changes). Needs org-manage permission. Ask-first.",
+        input: { org: orgArg, name: z.string() },
+        run: (a, { api, cfg }) => api("PATCH", `/admin/v1/orgs/${seg(pick(a.org, cfg.org, "org"))}`, { body: { name: a.name } }),
+    },
+    {
         name: "sns_list_orgs", route: "GET /admin/v1/orgs", annotations: READ,
         description: "Orgs this token can see (every org for a platform admin).",
         input: {},
@@ -464,6 +476,86 @@ export const TOOLS = [
         run: (a, { api, cfg }) => api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/identity-keys/${seg(a.kid)}`),
     },
     {
+        name: "sns_list_users", route: "GET /admin/v1/apps/{app}/users", annotations: READ,
+        description: "An app's users (external ids), most recently seen first, with device and active-subscription counts. Paged. External ids are the app's user ids: don't copy them elsewhere.",
+        input: {
+            app: appArg,
+            q: z.string().optional().describe("External-id prefix."),
+            tag: z.string().optional().describe("Only users with this tag."),
+            limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
+            cursor: z.string().optional().describe("next_cursor from the previous page."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/users`, { query: { q: a.q, tag: a.tag, limit: a.limit, cursor: a.cursor } }),
+    },
+    {
+        name: "sns_get_device", route: "GET /admin/v1/apps/{app}/devices/{id}", annotations: READ,
+        description: "One device (install): model, OS and app version, permission, linked user, likely-uninstalled, and its subscriptions (with token_suffix, never a token).",
+        input: { app: appArg, id: z.string().describe("Device id (from sns_list_user_devices).") },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/devices/${seg(a.id)}`),
+    },
+    {
+        name: "sns_list_subscriptions", route: "GET /admin/v1/apps/{app}/subscriptions", annotations: READ,
+        description: "An app's push subscriptions, filtered by user, platform or status (invalid ones carry the provider's reason). token_suffix only, never a token. Paged.",
+        input: {
+            app: appArg,
+            external_id: z.string().optional(),
+            platform: z.string().optional().describe("e.g. ios."),
+            status: z.enum(["active", "invalid"]).optional(),
+            limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
+            cursor: z.string().optional().describe("next_cursor from the previous page."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/subscriptions`, {
+            query: { external_id: a.external_id, platform: a.platform, status: a.status, limit: a.limit, cursor: a.cursor },
+        }),
+    },
+    {
+        name: "sns_list_messages", route: "GET /admin/v1/apps/{app}/messages", annotations: READ,
+        description: "An app's sent messages, newest first, with recipient and delivery counts. Paged. Open one with sns_get_message, its funnel with sns_get_message_funnel.",
+        input: {
+            app: appArg,
+            limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
+            cursor: z.string().optional().describe("next_cursor from the previous page."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/messages`, { query: { limit: a.limit, cursor: a.cursor } }),
+    },
+    {
+        name: "sns_get_message_funnel", route: "GET /admin/v1/apps/{app}/messages/{id}/funnel", annotations: READ,
+        description: "A message's funnel: targeted, sent, provider-accepted, received, opened, actioned (with per-button counts) and attributed outcomes. Received, opened and taps exist only for apps running the SNS SDK: for other apps say \"not tracked\", never 0.",
+        input: { app: appArg, id: z.string().describe("Message id.") },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/messages/${seg(a.id)}/funnel`),
+    },
+    {
+        name: "sns_list_deliveries", route: "GET /admin/v1/apps/{app}/messages/{id}/deliveries", annotations: READ,
+        description: "A message's deliveries, one per subscription: status, outcome, attempts and the provider's status and reason (e.g. APNs BadDeviceToken). Never a token. Paged.",
+        input: {
+            app: appArg,
+            id: z.string().describe("Message id."),
+            status: z.enum(["queued", "sending", "sent", "failed"]).optional(),
+            limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
+            cursor: z.string().optional().describe("next_cursor from the previous page."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/messages/${seg(a.id)}/deliveries`, {
+            query: { status: a.status, limit: a.limit, cursor: a.cursor },
+        }),
+    },
+    {
+        name: "sns_list_outcomes", route: "GET /admin/v1/apps/{app}/outcomes", annotations: READ,
+        description: "Recorded outcomes (conversions) with their attribution: direct, influenced or unattributed, and the message they are credited to. Filter by name, user, message or time. Paged.",
+        input: {
+            app: appArg,
+            name: z.string().optional(),
+            external_id: z.string().optional(),
+            message_id: z.string().optional(),
+            from: z.string().optional().describe("RFC 3339 time."),
+            to: z.string().optional().describe("RFC 3339 time."),
+            limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
+            cursor: z.string().optional().describe("next_cursor from the previous page."),
+        },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/outcomes`, {
+            query: { name: a.name, external_id: a.external_id, message_id: a.message_id, from: a.from, to: a.to, limit: a.limit, cursor: a.cursor },
+        }),
+    },
+    {
         name: "sns_set_platform", route: "PUT /admin/v1/apps/{app}/platforms/{platform}", annotations: IDEMPOTENT_WRITE,
         description: "Set a platform's config on an app. v1 supports ios with the APNs topic (the bundle id). Needs manage-app permission.",
         input: { app: appArg, platform: z.enum(["ios"]), topic: z.string().describe("APNs topic: the app's bundle id.") },
@@ -516,8 +608,11 @@ export const TOOLS = [
     {
         name: "sns_list_accounts", route: "GET /admin/v1/accounts", annotations: READ,
         description: "SNS accounts (platform admins see all; others see themselves). Pending accounts signed in through SSO and wait for approval or an invite.",
-        input: {},
-        run: (_, { api }) => api("GET", "/admin/v1/accounts"),
+        input: {
+            status: z.enum(["pending", "active", "disabled"]).optional().describe("Only accounts in this status (e.g. pending ones awaiting approval)."),
+            q: z.string().optional().describe("Substring of the name or email."),
+        },
+        run: (a, { api }) => api("GET", "/admin/v1/accounts", { query: { status: a.status, q: a.q } }),
     },
     {
         name: "sns_create_account", route: "POST /admin/v1/accounts", annotations: WRITE,
@@ -618,6 +713,9 @@ export const TOOLS = [
 // sns-api no longer serves.
 export const SKIPS = {
     "HEAD /healthcheck": "same answer as GET /healthcheck (sns_health); Lattice's probe",
+    "GET /admin/v1/apps/{app}/users/{external_id}": "the dashboard's copy of GET /v1/users/{external_id}: same answer as sns_get_user",
+    "GET /admin/v1/apps/{app}/users/{external_id}/devices": "the dashboard's copy of GET /v1/users/{external_id}/devices: same answer as sns_list_user_devices",
+    "GET /admin/v1/apps/{app}/messages/{id}": "the dashboard's copy of GET /v1/messages/{id}: same answer as sns_get_message",
     "GET /auth/sso/login": "browser sign-in: redirects to the OIDC provider and sets a cookie; agents use a bearer token",
     "GET /auth/sso/callback": "browser sign-in: the OIDC provider's redirect back, with a cookie",
     "GET /auth/sso/providers": "browser sign-in: the providers sns-web's login page offers; agents use sns_list_sso_providers",

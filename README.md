@@ -5,8 +5,8 @@ MCP server for **SNS**, appleby.cloud's self-hosted push notification platform
 
 It exposes every sns-api REST route an agent should use as a tool: messages and
 delivery reports, subscriptions and users, orgs, members, invites, apps (and
-their settings and identity keys), credentials, server keys, accounts, personal
-tokens, sns-web's SSO providers and the audit log. Browser sign-in (`/auth/*`)
+their settings and identity keys), credentials, server keys, messages and their funnels and deliveries,
+outcomes, accounts, personal tokens, sns-web's SSO providers and the audit log. Browser sign-in (`/auth/*`)
 and the device API (`/sdk/v1/*`) are not tools: they need a browser session or
 an install token. It also
 provides server instructions and four prompts (`check`, `trace`, `report`,
@@ -56,6 +56,16 @@ Every tool and its route, the skipped routes and the parity check are listed in
 [AGENTS.md](AGENTS.md).
 
 ## Changes
+
+### 0.3.0
+
+- Dashboard reads (sns-api#23 and #24, APL-613/614): `sns_get_org`,
+  `sns_update_org` (rename), `sns_list_users`, `sns_get_device`,
+  `sns_list_subscriptions`, `sns_list_messages`, `sns_get_message_funnel`
+  (received, opened, actioned and outcomes per message), `sns_list_deliveries`,
+  `sns_list_outcomes` (with attribution). `sns_list_accounts` gains `status` and
+  `q`. The dashboard's copies of the user, user-devices and message routes are
+  skips (the `/v1` tools answer the same). 55 tools.
 
 ### 0.2.0
 

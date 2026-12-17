@@ -116,6 +116,8 @@ the skip, update the tables below, and `npm test`.
 | `sns_list_user_devices` | `GET /v1/users/{external_id}/devices` | read |
 | `sns_record_outcome` | `POST /v1/outcomes` | write |
 | `sns_app_overview` | `GET /v1/app` | read |
+| `sns_get_org` | `GET /admin/v1/orgs/{org}` | read |
+| `sns_update_org` | `PATCH /admin/v1/orgs/{org}` | write |
 | `sns_list_orgs` | `GET /admin/v1/orgs` | read |
 | `sns_create_org` | `POST /admin/v1/orgs` | write |
 | `sns_list_members` | `GET /admin/v1/orgs/{org}/members` | read |
@@ -131,6 +133,13 @@ the skip, update the tables below, and `npm test`.
 | `sns_list_identity_keys` | `GET /admin/v1/apps/{app}/identity-keys` | read |
 | `sns_add_identity_key` | `POST /admin/v1/apps/{app}/identity-keys` | write |
 | `sns_revoke_identity_key` | `DELETE /admin/v1/apps/{app}/identity-keys/{kid}` | destructive |
+| `sns_list_users` | `GET /admin/v1/apps/{app}/users` | read |
+| `sns_get_device` | `GET /admin/v1/apps/{app}/devices/{id}` | read |
+| `sns_list_subscriptions` | `GET /admin/v1/apps/{app}/subscriptions` | read |
+| `sns_list_messages` | `GET /admin/v1/apps/{app}/messages` | read |
+| `sns_get_message_funnel` | `GET /admin/v1/apps/{app}/messages/{id}/funnel` | read |
+| `sns_list_deliveries` | `GET /admin/v1/apps/{app}/messages/{id}/deliveries` | read |
+| `sns_list_outcomes` | `GET /admin/v1/apps/{app}/outcomes` | read |
 | `sns_set_platform` | `PUT /admin/v1/apps/{app}/platforms/{platform}` | write |
 | `sns_list_credentials` | `GET /admin/v1/apps/{app}/credentials` | read |
 | `sns_verify_credential` | `POST /admin/v1/apps/{app}/credentials/{id}/verify` | write, open-world |
@@ -162,6 +171,9 @@ the skip, update the tables below, and `npm test`.
 | `POST /admin/v1/apps/{app}/keys` | token minting: the new sns_ key would enter the transcript. Mint in sns-web |
 | `POST /admin/v1/accounts/{account}/tokens` | token minting: the new snp_ token would enter the transcript. Mint in sns-web |
 | `POST /admin/v1/apps/{app}/credentials` | uploads an APNs .p8 private key: key material never passes through an agent. Upload in sns-web |
+| `GET /admin/v1/apps/{app}/users/{external_id}` | the dashboard's copy of `GET /v1/users/{external_id}`: `sns_get_user` answers the same |
+| `GET /admin/v1/apps/{app}/users/{external_id}/devices` | the dashboard's copy of `GET /v1/users/{external_id}/devices`: `sns_list_user_devices` answers the same |
+| `GET /admin/v1/apps/{app}/messages/{id}` | the dashboard's copy of `GET /v1/messages/{id}`: `sns_get_message` answers the same |
 | `GET /auth/sso/login`, `GET /auth/sso/callback`, `GET /auth/sso/providers`, `POST /auth/logout` | browser sign-in to sns-web (redirects and an `sns_session` cookie); agents use a bearer token, and `sns_list_sso_providers` for the providers |
 | `POST /auth/sso/backchannel-logout/{provider}` | called by the OIDC provider with a signed logout token |
 | `OPTIONS /sdk/v1/`, `POST /sdk/v1/state`, `POST /sdk/v1/identify`, `POST /sdk/v1/logout`, `POST /sdk/v1/events`, `POST /sdk/v1/badge/reset` | the device API: needs an install token (`sni_`) the SDK holds on the device |
