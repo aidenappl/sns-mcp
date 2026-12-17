@@ -1,6 +1,6 @@
 {
   "name": "sns-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP server for SNS (sns-api.appleby.cloud), the appleby.cloud push notification service. Not AWS SNS.",
   "type": "module",
   "main": "index.js",
