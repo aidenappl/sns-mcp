@@ -107,3 +107,44 @@ test("without SNS_API_TOKEN only sns_health runs; every other tool explains the 
     await runTool(tool("sns_health"), {}, ctx);
     assert.equal(calls.length, 1);
 });
+
+const SUB = "0190c5a2-1b2c-7d3e-8f40-123456789abc";
+
+test("test-device tools take ids, send the label only when given", async () => {
+    const { calls, ctx } = fake();
+    assert.match((await runTool(tool("sns_mark_test_subscription"), { id: "a".repeat(64) }, ctx)).error, /UUID/);
+    assert.match((await runTool(tool("sns_unmark_test_subscription"), { id: "tok" }, ctx)).error, /UUID/);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_mark_test_subscription"), { id: SUB, label: "My phone" }, ctx);
+    await runTool(tool("sns_mark_test_subscription"), { id: SUB }, ctx);
+    await runTool(tool("sns_unmark_test_subscription"), { id: SUB }, ctx);
+    assert.deepEqual(calls.map((c) => `${c.m} ${c.p}`), [
+        `PUT /admin/v1/apps/ledger/subscriptions/${SUB}/test`,
+        `PUT /admin/v1/apps/ledger/subscriptions/${SUB}/test`,
+        `DELETE /admin/v1/apps/ledger/subscriptions/${SUB}/test`,
+    ]);
+    assert.deepEqual(calls[0].o.body, { label: "My phone" });
+    assert.deepEqual(calls[1].o.body, {});
+});
+
+test("sns_list_subscriptions passes is_test, false included", async () => {
+    const { calls, ctx } = fake();
+    await runTool(tool("sns_list_subscriptions"), { is_test: false }, ctx);
+    assert.equal(calls[0].o.query.is_test, false);
+});
+
+test("sns_admin_send: test mode is 1-10 ids, real mode needs confirm", async () => {
+    const { calls, ctx } = fake();
+    const ids = Array.from({ length: 11 }, (_, i) => `id-${i}`);
+    assert.equal((await runTool(tool("sns_admin_send"), { mode: "test", subscription_ids: ids, content: msg }, ctx)).success, false);
+    assert.equal((await runTool(tool("sns_admin_send"), { mode: "test", external_ids: ["u1"], content: msg }, ctx)).success, false);
+    assert.match((await runTool(tool("sns_admin_send"), { mode: "real", external_ids: ["u1"], content: msg }, ctx)).error, /confirm/);
+    assert.equal((await runTool(tool("sns_admin_send"), { mode: "bulk", external_ids: ["u1"], content: msg, confirm: "ledger" }, ctx)).success, false);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_admin_send"), { mode: "test", subscription_ids: [SUB], content: msg, idempotency_key: "k1" }, ctx);
+    await runTool(tool("sns_admin_send"), { mode: "real", external_ids: ["u1"], content: msg, confirm: "ledger" }, ctx);
+    assert.equal(calls[0].p, "/admin/v1/apps/ledger/messages");
+    assert.deepEqual(calls[0].o.body, { target: { subscription_ids: [SUB] }, content: msg, mode: "test" });
+    assert.equal(calls[0].o.headers["Idempotency-Key"], "k1");
+    assert.deepEqual(calls[1].o.body, { target: { external_ids: ["u1"] }, content: msg, mode: "real", confirm: "ledger" });
+});

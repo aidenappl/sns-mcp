@@ -49,13 +49,25 @@ An MCP client entry:
   Minting keys and tokens, uploading APNs keys and registering raw device tokens
   are deliberately not tools. Use sns-web for those.
 - **Sending is ask-first.** `sns_send` needs `confirm: true` and the `send`
-  scope. `sns_send_test` reaches at most 10 of your own subscriptions.
+  scope. `sns_send_test` reaches at most 10 of your own subscriptions, and
+  with a `send:test`-only token only those marked as test devices.
+  `sns_admin_send` with `mode: "real"` needs `confirm` set to the app's slug.
 - **Destructive tools are annotated** so clients can ask before running them.
 
 Every tool and its route, the skipped routes and the parity check are listed in
 [AGENTS.md](AGENTS.md).
 
 ## Changes
+
+### 0.4.0
+
+- Test devices (sns-api#27, APL-762): `sns_mark_test_subscription` (optional
+  label) and `sns_unmark_test_subscription`; `sns_list_subscriptions` gains
+  `is_test`. `sns_send_test` says a `send:test`-only token reaches only test
+  devices, and the `send-test` prompt looks for them first.
+- Dashboard send (sns-api#29, APL-763): `sns_admin_send`, `mode` test or real
+  (real is ask-first and needs `confirm` = the app's slug).
+- `content.sender` (sns-api#26, APL-760) on every send tool. 58 tools.
 
 ### 0.3.0
 

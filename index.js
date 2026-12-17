@@ -185,6 +185,11 @@ const content = z.object({
         sound: z.string().optional(),
         summary_arg: z.string().optional(),
     }).optional(),
+    sender: z.object({
+        id: z.string().describe("Required, at most 128 bytes."),
+        display_name: z.string().describe("Required, at most 100 characters."),
+        avatar_url: z.string().optional().describe("https only."),
+    }).optional().describe("A message from a person (APL-760): the SNS SDK shows it as a communication notification. Alerts only."),
 }).describe("The platform-neutral message (sns-api README, \"Send\"). An alert needs a title or body.");
 
 // --- Annotations ---
@@ -242,7 +247,7 @@ export const TOOLS = [
     },
     {
         name: "sns_send_test", route: "POST /v1/messages", annotations: OUTWARD,
-        description: "Send a test push to at most 10 subscriptions by id (your own test devices). Allowed with the `send:test` scope; no confirmation needed beyond knowing the ids are test devices. Find ids with sns_list_user_subscriptions.",
+        description: "Send a test push to at most 10 subscriptions by id (your own test devices). Allowed with the `send:test` scope; no confirmation needed beyond knowing the ids are test devices. With a token that has send:test but not send, every id must be marked as a test device (sns_list_subscriptions is_test: true; sns_mark_test_subscription) or sns-api answers 403 (APL-762). Find ids with sns_list_subscriptions or sns_list_user_subscriptions.",
         input: {
             app: appArg,
             subscription_ids: z.array(z.string()).min(1).max(10).describe("1 to 10 SNS subscription ids."),
@@ -495,18 +500,43 @@ export const TOOLS = [
     },
     {
         name: "sns_list_subscriptions", route: "GET /admin/v1/apps/{app}/subscriptions", annotations: READ,
-        description: "An app's push subscriptions, filtered by user, platform or status (invalid ones carry the provider's reason). token_suffix only, never a token. Paged.",
+        description: "An app's push subscriptions, filtered by user, platform, status (invalid ones carry the provider's reason) or test device (is_test, test_label: APL-762). token_suffix only, never a token. Paged.",
         input: {
             app: appArg,
             external_id: z.string().optional(),
             platform: z.string().optional().describe("e.g. ios."),
             status: z.enum(["active", "invalid"]).optional(),
+            is_test: z.boolean().optional().describe("true: only test devices (what sns_send_test and sns_admin_send mode test may reach); false: only the rest."),
             limit: z.number().int().min(1).max(100).optional().describe("Page size (default 50, at most 100)."),
             cursor: z.string().optional().describe("next_cursor from the previous page."),
         },
         run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/subscriptions`, {
-            query: { external_id: a.external_id, platform: a.platform, status: a.status, limit: a.limit, cursor: a.cursor },
+            query: { external_id: a.external_id, platform: a.platform, status: a.status, is_test: a.is_test, limit: a.limit, cursor: a.cursor },
         }),
+    },
+    {
+        name: "sns_mark_test_subscription", route: "PUT /admin/v1/apps/{app}/subscriptions/{id}/test", annotations: IDEMPOTENT_WRITE,
+        description: "Mark a subscription as a test device (APL-762), with an optional label such as \"Aiden's iPhone\". A send:test token (sns_send_test, sns_admin_send mode test) reaches only test devices, so marking one widens what such tokens can push to: only mark the user's own devices, with their go-ahead. Needs manage-app (developer role or higher, token scope admin). Answers the subscription with is_test and test_label.",
+        input: {
+            app: appArg,
+            id: z.string().describe("Subscription id (a UUID)."),
+            label: z.string().max(64).optional().describe("Up to 64 characters, no control characters. Marking again replaces it; omitted clears it."),
+        },
+        run: (a, { api, cfg }) => {
+            requireUUID(a.id, "id");
+            return api("PUT", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/subscriptions/${seg(a.id)}/test`, {
+                body: a.label !== undefined ? { label: a.label } : {},
+            });
+        },
+    },
+    {
+        name: "sns_unmark_test_subscription", route: "DELETE /admin/v1/apps/{app}/subscriptions/{id}/test", annotations: DESTRUCTIVE,
+        description: "Unmark a test device and clear its label (APL-762): send:test tokens can no longer push to it. The subscription itself stays. Needs manage-app. Answers the subscription.",
+        input: { app: appArg, id: z.string().describe("Subscription id (a UUID).") },
+        run: (a, { api, cfg }) => {
+            requireUUID(a.id, "id");
+            return api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/subscriptions/${seg(a.id)}/test`);
+        },
     },
     {
         name: "sns_list_messages", route: "GET /admin/v1/apps/{app}/messages", annotations: READ,
@@ -517,6 +547,35 @@ export const TOOLS = [
             cursor: z.string().optional().describe("next_cursor from the previous page."),
         },
         run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/messages`, { query: { limit: a.limit, cursor: a.cursor } }),
+    },
+    {
+        name: "sns_admin_send", route: "POST /admin/v1/apps/{app}/messages", annotations: OUTWARD,
+        description: "The dashboard's send (APL-763), audited as message.send_test or message.send with the caller. mode test: 1 to 10 subscription_ids, every one a test device, with send:test. mode real: any target, needs send and confirm set to the app's slug; ASK-FIRST like sns_send: only after the user approves the exact target and content in this conversation. Rate-limited per caller and app (429: wait a minute). Pass an idempotency_key so a retry can't send twice. sns_send / sns_send_test (POST /v1/messages) do the same through the server API.",
+        input: {
+            app: appArg,
+            mode: z.enum(["test", "real"]).describe("test: test devices only; real: a real audience (ask-first)."),
+            external_ids: z.array(z.string()).optional().describe("The app's own user ids (mode real only). Exactly one of external_ids or subscription_ids."),
+            subscription_ids: z.array(z.string()).optional().describe("SNS subscription ids; 1 to 10 test devices for mode test."),
+            content,
+            confirm: z.string().optional().describe("mode real: the app's slug, passed only once the user approved this exact send."),
+            idempotency_key: z.string().optional().describe("Sent as Idempotency-Key: the same key returns the first send's result (duplicate: true)."),
+        },
+        run: (a, { api, cfg }) => {
+            const target = targetOf(a);
+            if (a.mode === "test") {
+                if (!target.subscription_ids || target.subscription_ids.length > 10) {
+                    throw new ToolError("mode test targets 1 to 10 subscription_ids, every one a test device (sns_list_subscriptions is_test: true)");
+                }
+            } else if (a.mode === "real") {
+                if (!a.confirm) throw new ToolError("mode real reaches real devices: get the user's approval for this target and content, then call again with confirm set to the app's slug");
+            } else {
+                throw new ToolError("mode must be test or real");
+            }
+            return api("POST", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/messages`, {
+                body: { target, content: a.content, mode: a.mode, ...(a.confirm ? { confirm: a.confirm } : {}) },
+                headers: a.idempotency_key ? { "Idempotency-Key": a.idempotency_key } : undefined,
+            });
+        },
     },
     {
         name: "sns_get_message_funnel", route: "GET /admin/v1/apps/{app}/messages/{id}/funnel", annotations: READ,
@@ -770,7 +829,7 @@ export const SERVER_INSTRUCTIONS = `SNS is appleby.cloud's push notification ser
 
 - Tenancy: org -> app -> users (the app's external ids) -> subscriptions (push channels). /v1 tools act on one app: \`app\` or SNS_APP, sent as X-SNS-App. Admin tools take \`org\`/\`app\` (default SNS_ORG/SNS_APP). An org or app outside this token's reach answers 404, a missing permission 403.
 - Know your token: sns_me lists its orgs with role and permissions (token scopes: read, send:test, send, admin). sns-api enforces them; a 403 means the token can't, not that SNS is broken.
-- Sending is ask-first. sns_send reaches real people: only with the user's approval of the exact target and content, and confirm: true. sns_send_test (1-10 subscription ids, the send:test scope) is for the user's own test devices. Always pass an idempotency_key so a retry can't double-send.
+- Sending is ask-first. sns_send reaches real people: only with the user's approval of the exact target and content, and confirm: true. sns_send_test (1-10 subscription ids, the send:test scope) is for the user's own test devices; a send:test-only token reaches only subscriptions marked as test devices (sns_list_subscriptions is_test: true, sns_mark_test_subscription). sns_admin_send is the dashboard's send: mode test (test devices) or mode real (ask-first, confirm = the app's slug). Always pass an idempotency_key so a retry can't double-send.
 - Destructive tools (delete user/subscription, revoke key/token/invite, deactivate credential, remove member) need the user's go-ahead.
 - Delivery questions: sns_get_message (counts, per-delivery outcome and the provider's reason), sns_list_user_subscriptions (a user's channels, invalid reasons), sns_list_credentials (APNs key errors), sns_health (queue backlog). Outcomes: accepted, invalid_token, credential_error, payload_error, retry, expired, no_credential.
 - Users: sns_get_user (profile, reachability, engagement) and sns_list_user_devices (installs, permission) answer "why can't this user be reached". sns_record_outcome records a conversion (writes analytics data: only on request).
@@ -844,7 +903,7 @@ Not available yet (APL-628): message funnels, growth and permission rates; opens
         },
         build: ({ external_id, app, title, body }) => userPrompt(`Send a test push${app ? ` in app \`${app}\`` : ""}.
 
-1. Find the target: ${external_id ? `sns_list_user_subscriptions { external_id: "${external_id}" }` : "ask me for my external id, then sns_list_user_subscriptions"} and take the ACTIVE subscriptions (at most 10). Confirm with me that they are my own test devices.
+1. Find the target: sns_list_subscriptions { is_test: true${external_id ? `, external_id: "${external_id}"` : ""} } and take the ACTIVE ones (at most 10). If none are marked, ${external_id ? `sns_list_user_subscriptions { external_id: "${external_id}" }` : "ask me for my external id, then sns_list_user_subscriptions"}, confirm with me which are my own devices, and mark them with sns_mark_test_subscription (needs admin scope) only with my OK.
 2. Show me the content${title || body ? ` (title: ${JSON.stringify(title || "")}, body: ${JSON.stringify(body || "")})` : ""} and wait for my OK.
 3. sns_send_test with those subscription_ids and a fresh idempotency_key. Never use sns_send for this.
 4. sns_get_message on the returned id: report each delivery's outcome. "accepted" means APNs took it; whether it showed on the device isn't tracked yet (APL-628), so ask me.`),
