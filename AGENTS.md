@@ -65,6 +65,16 @@ APL-625, in agent-config.
 - Descriptions say what is **not tracked**: received, opened and taps exist only
   for apps running the SNS SDK (APL-629); funnels and message analytics aren't
   served yet (APL-628). For other apps SNS only sees APNs's answer.
+- **Identity keys and SSO providers (APL-724).** `sns_add_identity_key` takes
+  only a public key and refuses input containing `PRIVATE KEY`; the private half
+  stays with the app's backend (go-sns `GenerateIdentityKey`). Adding and
+  revoking identity keys, and SSO provider changes, need a recent sign-in only
+  through an sns-web **session** (sns-api `RequireRecentSignIn` checks
+  `Scope.Session`); bearer tokens (`snp_`, the admin token), which this server
+  uses, skip the step-up, so these tools work with app-manage permission
+  (platform admin for providers). The SSO provider tools have **no
+  `client_secret` input**: set it in sns-web, so it never enters a transcript;
+  `sns_create_sso_provider` creates the provider disabled unless told otherwise.
 - `sns_record_outcome` writes analytics data (needs manage-app: developer role or
   higher, token scope `admin`). It is not marked idempotent: only a caller-supplied
   UUID `id` dedupes a retry.
@@ -117,6 +127,10 @@ the skip, update the tables below, and `npm test`.
 | `sns_list_apps` | `GET /admin/v1/apps` | read |
 | `sns_create_app` | `POST /admin/v1/apps` | write |
 | `sns_get_app` | `GET /admin/v1/apps/{app}` | read |
+| `sns_update_app` | `PATCH /admin/v1/apps/{app}` | write |
+| `sns_list_identity_keys` | `GET /admin/v1/apps/{app}/identity-keys` | read |
+| `sns_add_identity_key` | `POST /admin/v1/apps/{app}/identity-keys` | write |
+| `sns_revoke_identity_key` | `DELETE /admin/v1/apps/{app}/identity-keys/{kid}` | destructive |
 | `sns_set_platform` | `PUT /admin/v1/apps/{app}/platforms/{platform}` | write |
 | `sns_list_credentials` | `GET /admin/v1/apps/{app}/credentials` | read |
 | `sns_verify_credential` | `POST /admin/v1/apps/{app}/credentials/{id}/verify` | write, open-world |
@@ -129,6 +143,9 @@ the skip, update the tables below, and `npm test`.
 | `sns_create_account` | `POST /admin/v1/accounts` | write |
 | `sns_get_account` | `GET /admin/v1/accounts/{account}` | read |
 | `sns_update_account` | `PATCH /admin/v1/accounts/{account}` | write |
+| `sns_list_sso_providers` | `GET /admin/v1/sso/providers` | read |
+| `sns_create_sso_provider` | `POST /admin/v1/sso/providers` | write |
+| `sns_update_sso_provider` | `PATCH /admin/v1/sso/providers/{provider}` | write |
 | `sns_list_tokens` | `GET /admin/v1/accounts/{account}/tokens` | read |
 | `sns_revoke_token` | `DELETE /admin/v1/accounts/{account}/tokens/{id}` | destructive |
 | `sns_list_audit` | `GET /admin/v1/audit` | read |
@@ -145,6 +162,10 @@ the skip, update the tables below, and `npm test`.
 | `POST /admin/v1/apps/{app}/keys` | token minting: the new sns_ key would enter the transcript. Mint in sns-web |
 | `POST /admin/v1/accounts/{account}/tokens` | token minting: the new snp_ token would enter the transcript. Mint in sns-web |
 | `POST /admin/v1/apps/{app}/credentials` | uploads an APNs .p8 private key: key material never passes through an agent. Upload in sns-web |
+| `GET /auth/sso/login`, `GET /auth/sso/callback`, `GET /auth/sso/providers`, `POST /auth/logout` | browser sign-in to sns-web (redirects and an `sns_session` cookie); agents use a bearer token, and `sns_list_sso_providers` for the providers |
+| `POST /auth/sso/backchannel-logout/{provider}` | called by the OIDC provider with a signed logout token |
+| `OPTIONS /sdk/v1/`, `POST /sdk/v1/state`, `POST /sdk/v1/identify`, `POST /sdk/v1/logout`, `POST /sdk/v1/events`, `POST /sdk/v1/badge/reset` | the device API: needs an install token (`sni_`) the SDK holds on the device |
+| `POST /sdk/v1/subscription` | the device API, and it carries the device's raw push token: tokens never pass through an agent |
 
 ## Prompts
 
