@@ -78,3 +78,22 @@ test("sns_record_outcome names exactly one subject and takes subscription ids on
     assert.equal(calls[0].o.app, "ledger");
     assert.deepEqual(JSON.parse(JSON.stringify(calls[0].o.body)), { external_id: "u1", name: "expense_confirmed", value: 42, id: "0190c5a2-1b2c-7d3e-8f40-123456789abc" });
 });
+
+test("sns_add_identity_key refuses a private key and never calls the API", async () => {
+    const { calls, ctx } = fake();
+    const priv = ["-----BEGIN", "PRIVATE KEY-----\nsns_test_xxx\n-----END", "PRIVATE KEY-----"].join(" ");
+    const out = await runTool(tool("sns_add_identity_key"), { kid: "k1", public_key_pem: priv }, ctx);
+    assert.equal(out.success, false);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_add_identity_key"), { kid: "k1", public_key_pem: "-----BEGIN PUBLIC KEY-----\nsns_test_xxx\n-----END PUBLIC KEY-----" }, ctx);
+    assert.equal(calls[0].p, "/admin/v1/apps/ledger/identity-keys");
+});
+
+test("SSO provider tools never send a client secret", async () => {
+    const { calls, ctx } = fake();
+    await runTool(tool("sns_create_sso_provider"), { slug: "forta", display_name: "Forta", issuer_url: "https://id.example.test",
+        client_id: "sns-web", client_secret: "sns_test_xxx" }, ctx);
+    assert.equal("client_secret" in calls[0].o.body, false);
+    assert.equal(calls[0].o.body.enabled, false);
+    assert.equal("client_secret" in tool("sns_update_sso_provider").input, false);
+});

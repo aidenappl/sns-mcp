@@ -4,8 +4,11 @@ MCP server for **SNS**, appleby.cloud's self-hosted push notification platform
 (sns.appleby.cloud, API at sns-api.appleby.cloud). **Not AWS SNS.**
 
 It exposes every sns-api REST route an agent should use as a tool: messages and
-delivery reports, subscriptions and users, orgs, members, invites, apps,
-credentials, server keys, accounts, personal tokens and the audit log. It also
+delivery reports, subscriptions and users, orgs, members, invites, apps (and
+their settings and identity keys), credentials, server keys, accounts, personal
+tokens, sns-web's SSO providers and the audit log. Browser sign-in (`/auth/*`)
+and the device API (`/sdk/v1/*`) are not tools: they need a browser session or
+an install token. It also
 provides server instructions and four prompts (`check`, `trace`, `report`,
 `send-test`).
 

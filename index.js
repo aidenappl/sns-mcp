@@ -426,6 +426,44 @@ export const TOOLS = [
         run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}`),
     },
     {
+        name: "sns_update_app", route: "PATCH /admin/v1/apps/{app}", annotations: IDEMPOTENT_WRITE,
+        description: "Rename an app, change its default payload format (for new subscriptions) or replace its SDK browser origins (the exact https origins allowed to call the device API, http://localhost for development; at most 20; the list is replaced whole). Needs app-manage permission. Answers as sns_get_app.",
+        input: {
+            app: appArg,
+            name: z.string().optional(),
+            default_payload_format: z.enum(["sns", "onesignal"]).optional(),
+            sdk_origins: z.array(z.string()).max(20).optional().describe("Replaces the whole list; [] clears it."),
+        },
+        run: (a, { api, cfg }) => api("PATCH", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}`, {
+            body: { name: a.name, default_payload_format: a.default_payload_format, sdk_origins: a.sdk_origins },
+        }),
+    },
+    {
+        name: "sns_list_identity_keys", route: "GET /admin/v1/apps/{app}/identity-keys", annotations: READ,
+        description: "An app's identity keys: the ES256 public keys (by kid) its backend signs identity tokens with, so the SNS SDK's Identify can link an install to a user. Active and revoked.",
+        input: { app: appArg },
+        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/identity-keys`),
+    },
+    {
+        name: "sns_add_identity_key", route: "POST /admin/v1/apps/{app}/identity-keys", annotations: WRITE,
+        description: "Register an identity key: the PUBLIC half (PKIX PEM, P-256) of a key the app's backend signs identity tokens with (go-sns: sns.GenerateIdentityKey). Never pass a private key. kid: 1-64 of [A-Za-z0-9._-], unique in the app forever; at most 10 active. Needs app-manage permission; through an sns-web SSO session it also needs a recent sign-in (step-up), which bearer tokens skip.",
+        input: {
+            app: appArg,
+            kid: z.string().describe("Key id, e.g. backend-2026-12."),
+            public_key_pem: z.string().describe("-----BEGIN PUBLIC KEY----- ... (public key only)."),
+        },
+        run: (a, { api, cfg }) => {
+            if (/PRIVATE KEY/.test(a.public_key_pem)) throw new ToolError("public_key_pem holds a private key: register only the public key");
+            return api("POST", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/identity-keys`, { body: { kid: a.kid, public_key_pem: a.public_key_pem } });
+        },
+    },
+    {
+        name: "sns_revoke_identity_key", route: "DELETE /admin/v1/apps/{app}/identity-keys/{kid}", annotations: DESTRUCTIVE,
+        description: "Revoke an identity key: tokens signed with it stop verifying at once and its kid can never be reused. Add the replacement first so nobody's sign-in breaks. Ask-first. Same permission and step-up as sns_add_identity_key.",
+        input: { app: appArg, kid: z.string() },
+        run: (a, { api, cfg }) => api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/identity-keys/${seg(a.kid)}`),
+    },
+    {
         name: "sns_set_platform", route: "PUT /admin/v1/apps/{app}/platforms/{platform}", annotations: IDEMPOTENT_WRITE,
         description: "Set a platform's config on an app. v1 supports ios with the APNs topic (the bundle id). Needs manage-app permission.",
         input: { app: appArg, platform: z.enum(["ios"]), topic: z.string().describe("APNs topic: the app's bundle id.") },
@@ -509,6 +547,46 @@ export const TOOLS = [
         run: (a, { api }) => api("PATCH", `/admin/v1/accounts/${seg(a.account)}`, { body: { name: a.name, status: a.status, platform_admin: a.platform_admin } }),
     },
     {
+        name: "sns_list_sso_providers", route: "GET /admin/v1/sso/providers", annotations: READ,
+        description: "The OIDC providers operators sign in to sns-web with, and the redirect URL to register at each (platform admins only). Client secrets are never shown.",
+        input: {},
+        run: (a, { api }) => api("GET", "/admin/v1/sso/providers"),
+    },
+    {
+        name: "sns_create_sso_provider", route: "POST /admin/v1/sso/providers", annotations: WRITE,
+        description: "Add an OIDC sign-in provider for sns-web (platform admins only). There is deliberately no client_secret input: set the secret in sns-web so it never enters the transcript. Create it disabled, set the secret, then enable it.",
+        input: {
+            slug: z.string().describe("1-64 of [a-z0-9-], used in /auth/sso/login?provider=."),
+            display_name: z.string(),
+            issuer_url: z.string().describe("The OIDC issuer (discovery at /.well-known/openid-configuration)."),
+            client_id: z.string(),
+            scopes: z.string().optional().describe("Space-separated; default openid email profile."),
+            trust_email_verified: z.boolean().optional(),
+            enabled: z.boolean().optional().describe("Default false here: enable once the secret is set."),
+        },
+        run: (a, { api }) => api("POST", "/admin/v1/sso/providers", {
+            body: { slug: a.slug, display_name: a.display_name, issuer_url: a.issuer_url, client_id: a.client_id, scopes: a.scopes,
+                trust_email_verified: a.trust_email_verified, enabled: a.enabled ?? false },
+        }),
+    },
+    {
+        name: "sns_update_sso_provider", route: "PATCH /admin/v1/sso/providers/{provider}", annotations: IDEMPOTENT_WRITE,
+        description: "Change or disable an sns-web sign-in provider (platform admins only); fields left out keep their value. {enabled: false} stops sign-ins through it. No client_secret input: change the secret in sns-web.",
+        input: {
+            provider: z.string().describe("Provider id or slug."),
+            display_name: z.string().optional(),
+            issuer_url: z.string().optional(),
+            client_id: z.string().optional(),
+            scopes: z.string().optional(),
+            trust_email_verified: z.boolean().optional(),
+            enabled: z.boolean().optional(),
+        },
+        run: (a, { api }) => api("PATCH", `/admin/v1/sso/providers/${seg(a.provider)}`, {
+            body: { display_name: a.display_name, issuer_url: a.issuer_url, client_id: a.client_id, scopes: a.scopes,
+                trust_email_verified: a.trust_email_verified, enabled: a.enabled },
+        }),
+    },
+    {
         name: "sns_list_tokens", route: "GET /admin/v1/accounts/{account}/tokens", annotations: READ,
         description: "An account's snp_ personal tokens by name, prefix and scopes, with expiry and last use. Minting is not available here (the secret would enter the transcript): use sns-web.",
         input: { account: z.string().describe("Account id or email.") },
@@ -540,6 +618,18 @@ export const TOOLS = [
 // sns-api no longer serves.
 export const SKIPS = {
     "HEAD /healthcheck": "same answer as GET /healthcheck (sns_health); Lattice's probe",
+    "GET /auth/sso/login": "browser sign-in: redirects to the OIDC provider and sets a cookie; agents use a bearer token",
+    "GET /auth/sso/callback": "browser sign-in: the OIDC provider's redirect back, with a cookie",
+    "GET /auth/sso/providers": "browser sign-in: the providers sns-web's login page offers; agents use sns_list_sso_providers",
+    "POST /auth/logout": "browser sign-out of an sns_session cookie; bearer tokens have no session",
+    "POST /auth/sso/backchannel-logout/{provider}": "called by the OIDC provider (a signed logout token), not by people or agents",
+    "OPTIONS /sdk/v1/": "device API CORS preflight for browsers",
+    "POST /sdk/v1/state": "device API: needs an install token (sni_) held by the app on the device",
+    "POST /sdk/v1/subscription": "device API: registers the device's own raw push token with its install token; tokens never pass through an agent",
+    "POST /sdk/v1/identify": "device API: an install links itself to a user with its install token and an identity token from the app's backend",
+    "POST /sdk/v1/logout": "device API: an install unlinks itself (install token)",
+    "POST /sdk/v1/events": "device API: received/opened/tap events reported by the SDK (install token)",
+    "POST /sdk/v1/badge/reset": "device API: the device resets its badge (install token)",
     "POST /v1/compat/onesignal/notifications": "OneSignal compat endpoint: for backends mid-migration, answers in OneSignal's shape; agents send with sns_send / sns_send_test",
     "POST /v1/subscriptions/import": "OneSignal CSV import: a file upload, transitional; the hourly sync (sns_run_onesignal_sync) covers agents' needs",
     "PUT /v1/subscriptions": "device-facing: registers a raw device token, sent by backends and the SDK. Tokens never pass through an agent",
@@ -581,7 +671,7 @@ export const SERVER_INSTRUCTIONS = `SNS is appleby.cloud's push notification ser
 - Delivery questions: sns_get_message (counts, per-delivery outcome and the provider's reason), sns_list_user_subscriptions (a user's channels, invalid reasons), sns_list_credentials (APNs key errors), sns_health (queue backlog). Outcomes: accepted, invalid_token, credential_error, payload_error, retry, expired, no_credential.
 - Users: sns_get_user (profile, reachability, engagement) and sns_list_user_devices (installs, permission) answer "why can't this user be reached". sns_record_outcome records a conversion (writes analytics data: only on request).
 - Tracking coverage: received, opened and button taps come only from apps running the SNS SDK; funnels and message analytics aren't served yet (APL-628). For other apps SNS sees only what APNs answers. Say "not tracked", never "0 opened".
-- Secrets never pass through here: minting keys/tokens, uploading APNs keys and registering raw device tokens are not tools (use sns-web). Masked values (sns_**********) are deliberate.
+- Secrets never pass through here: minting keys/tokens, uploading APNs keys, SSO client secrets and registering raw device tokens are not tools (use sns-web). Identity keys take the public key only. Masked values (sns_**********) are deliberate.
 
 Prompts: check (platform health), trace (one message or one user's push path), report (an app's state), send-test (a test push to your own devices).`;
 
