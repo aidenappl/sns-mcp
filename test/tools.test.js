@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { TOOLS, runTool } from "../index.js";
 
 const tool = (n) => TOOLS.find((t) => t.name === n);
-function fake(cfg = { org: "appleby", app: "ledger" }) {
+function fake(cfg = { org: "appleby", app: "ledger", token: "test-token" }) {
     const calls = [];
     return { calls, ctx: { cfg, api: async (m, p, o) => { calls.push({ m, p, o }); return { ok: true }; } } };
 }
@@ -56,7 +56,7 @@ test("org and app selectors default from config and can be overridden", async ()
     assert.equal(calls[0].p, "/admin/v1/orgs/appleby/members");
     assert.equal(calls[1].p, "/admin/v1/orgs/trailblaze/members");
     assert.equal(calls[2].p, "/admin/v1/apps/ledger");
-    const none = fake({ org: "", app: "" });
+    const none = fake({ org: "", app: "", token: "test-token" });
     const out = await runTool(tool("sns_list_members"), {}, none.ctx);
     assert.match(out.error, /SNS_ORG/);
 });
@@ -96,4 +96,14 @@ test("SSO provider tools never send a client secret", async () => {
     assert.equal("client_secret" in calls[0].o.body, false);
     assert.equal(calls[0].o.body.enabled, false);
     assert.equal("client_secret" in tool("sns_update_sso_provider").input, false);
+});
+
+test("without SNS_API_TOKEN only sns_health runs; every other tool explains the fix", async () => {
+    const { calls, ctx } = fake({ org: "appleby", app: "ledger" });
+    const out = await runTool(tool("sns_me"), {}, ctx);
+    assert.equal(out.success, false);
+    assert.match(out.error, /SNS_API_TOKEN is not set: mint an snp_ personal token .* dev secrets/);
+    assert.equal(calls.length, 0);
+    await runTool(tool("sns_health"), {}, ctx);
+    assert.equal(calls.length, 1);
 });

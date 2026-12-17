@@ -118,10 +118,10 @@ export async function api(method, path, { query, body, app, headers } = {}, cfg 
         if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
     }
     const h = {
-        Authorization: `Bearer ${cfg.token}`,
         "User-Agent": `sns-mcp/${pkg.version}`,
         ...headers,
     };
+    if (cfg.token) h.Authorization = `Bearer ${cfg.token}`;
     if (app) h["X-SNS-App"] = app;
     const opts = { method, headers: h, signal: AbortSignal.timeout(30000) };
     if (body !== undefined) {
@@ -651,7 +651,13 @@ function requireUUID(v, what) {
 }
 
 // runTool runs one tool with argument errors answered as tool errors.
+export const NO_TOKEN = "SNS_API_TOKEN is not set: mint an snp_ personal token (sns-web, or POST /admin/v1/accounts/{account}/tokens with the admin token) and set it with dev secrets";
+
+// Tools that work without a token (sns-api serves them unauthenticated).
+const NO_AUTH = new Set(["sns_health"]);
+
 export async function runTool(tool, args, ctx) {
+    if (!ctx.cfg?.token && !NO_AUTH.has(tool.name)) return { success: false, error: NO_TOKEN };
     try {
         return await tool.run(args || {}, ctx);
     } catch (err) {
@@ -776,9 +782,8 @@ function isMain() {
 
 if (isMain()) {
     const cfg = config();
-    if (!cfg.token) {
-        console.error("SNS_API_TOKEN is required: an snp_ personal token (mint one in sns-web).");
-        process.exit(1);
-    }
+    // Start without a token: sns_health still works and every other tool
+    // explains how to set one, so a missing token never breaks a session.
+    if (!cfg.token) console.error(NO_TOKEN);
     await buildServer(cfg).connect(new StdioServerTransport());
 }

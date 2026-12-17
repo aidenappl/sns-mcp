@@ -21,7 +21,7 @@ SNS_API_TOKEN=snp_... SNS_APP=ledger node index.js
 
 | Env | |
 |---|---|
-| `SNS_API_TOKEN` | Required: an `snp_` personal token from sns-web. Its scopes (`read`, `send:test`, `send`, `admin`) limit every tool |
+| `SNS_API_TOKEN` | An `snp_` personal token from sns-web. Its scopes (`read`, `send:test`, `send`, `admin`) limit every tool. Without it the server still starts: `sns_health` works and every other tool says how to set it |
 | `SNS_API_URL` | Default `https://sns-api.appleby.cloud` |
 | `SNS_ORG`, `SNS_APP` | Default org and app (slug or id), overridable per tool call |
 
