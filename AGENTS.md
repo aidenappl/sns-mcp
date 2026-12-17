@@ -21,7 +21,7 @@ APL-625, in agent-config.
 
 | Env | |
 |---|---|
-| `SNS_API_TOKEN` | Required. An `snp_` personal token. Its scopes (`read`, `send:test`, `send`, `admin`), intersected with the account's org roles, decide what every tool may do. sns-api enforces them; this server never widens them |
+| `SNS_API_TOKEN` | An `snp_` personal token. Unset, the server still starts (never `process.exit`): `sns_health` (unauthenticated in sns-api) runs and every other tool answers the `NO_TOKEN` ToolError before any request (`runTool`), so a missing token never breaks an agent session (`test/notoken.mjs`). Its scopes (`read`, `send:test`, `send`, `admin`), intersected with the account's org roles, decide what every tool may do. sns-api enforces them; this server never widens them |
 | `SNS_API_URL` | Default `https://sns-api.appleby.cloud` |
 | `SNS_ORG`, `SNS_APP` | Default org and app (slug or id). Every tool taking `org` or `app` can override them per call. `/v1` tools send the app as `X-SNS-App`, which an `snp_` token needs to name the app it acts on |
 
