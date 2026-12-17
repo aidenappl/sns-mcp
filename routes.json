@@ -14,12 +14,23 @@
     "GET /admin/v1/apps",
     "GET /admin/v1/apps/{app}",
     "GET /admin/v1/apps/{app}/credentials",
+    "GET /admin/v1/apps/{app}/devices/{id}",
     "GET /admin/v1/apps/{app}/identity-keys",
     "GET /admin/v1/apps/{app}/keys",
+    "GET /admin/v1/apps/{app}/messages",
+    "GET /admin/v1/apps/{app}/messages/{id}",
+    "GET /admin/v1/apps/{app}/messages/{id}/deliveries",
+    "GET /admin/v1/apps/{app}/messages/{id}/funnel",
     "GET /admin/v1/apps/{app}/onesignal-sync",
+    "GET /admin/v1/apps/{app}/outcomes",
+    "GET /admin/v1/apps/{app}/subscriptions",
+    "GET /admin/v1/apps/{app}/users",
+    "GET /admin/v1/apps/{app}/users/{external_id}",
+    "GET /admin/v1/apps/{app}/users/{external_id}/devices",
     "GET /admin/v1/audit",
     "GET /admin/v1/me",
     "GET /admin/v1/orgs",
+    "GET /admin/v1/orgs/{org}",
     "GET /admin/v1/orgs/{org}/invites",
     "GET /admin/v1/orgs/{org}/members",
     "GET /admin/v1/sso/providers",
@@ -37,6 +48,7 @@
     "OPTIONS /sdk/v1/",
     "PATCH /admin/v1/accounts/{account}",
     "PATCH /admin/v1/apps/{app}",
+    "PATCH /admin/v1/orgs/{org}",
     "PATCH /admin/v1/sso/providers/{provider}",
     "POST /admin/v1/accounts",
     "POST /admin/v1/accounts/{account}/tokens",
@@ -66,5 +78,5 @@
     "PUT /admin/v1/orgs/{org}/members/{account}",
     "PUT /v1/subscriptions"
   ],
-  "source": "aidenappl/sns-api@96fceb68ea1a"
+  "source": "aidenappl/sns-api@b587b2042fe6"
 }
