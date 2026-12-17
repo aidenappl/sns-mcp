@@ -55,6 +55,19 @@ An MCP client entry:
 Every tool and its route, the skipped routes and the parity check are listed in
 [AGENTS.md](AGENTS.md).
 
+## Changes
+
+### 0.2.0
+
+- New tools for the routes sns-api gained in run #66 (APL-724): `sns_update_app`
+  (name, default payload format, SDK origins), `sns_list_identity_keys`,
+  `sns_add_identity_key` (public key only), `sns_revoke_identity_key`,
+  `sns_list_sso_providers`, `sns_create_sso_provider` and
+  `sns_update_sso_provider` (no client-secret input). `/auth/*` and `/sdk/v1/*`
+  are documented skips. 46 tools (0.1.0 had 39).
+- Starts without `SNS_API_TOKEN`: `sns_health` works and every other tool
+  answers with how to set the token, instead of the server exiting.
+
 ## Develop
 
 ```sh
