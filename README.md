@@ -59,7 +59,7 @@ Every tool and its route, the skipped routes and the parity check are listed in
 
 ## Changes
 
-### Unreleased
+### 0.4.1
 
 - Instructions and the `trace`, `report` and `send-test` prompts point
   performance questions at `sns_get_message_funnel` and `sns_list_outcomes`
