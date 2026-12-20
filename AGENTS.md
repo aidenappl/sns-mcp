@@ -72,8 +72,10 @@ APL-625, in agent-config.
 - **No silent inputs.** Every argument is sent to sns-api. Don't add a parameter
   the handler ignores.
 - Descriptions say what is **not tracked**: received, opened and taps exist only
-  for apps running the SNS SDK (APL-629); funnels and message analytics aren't
-  served yet (APL-628). For other apps SNS only sees APNs's answer.
+  for apps running the SNS SDK (APL-629). For other apps SNS only sees APNs's
+  answer. Funnels (`sns_get_message_funnel`) and outcomes (`sns_list_outcomes`)
+  are served (APL-628) and the instructions and prompts point performance
+  questions at them; growth/permission/churn analytics and webhooks are not.
 - **Identity keys and SSO providers (APL-724).** `sns_add_identity_key` takes
   only a public key and refuses input containing `PRIVATE KEY`; the private half
   stays with the app's backend (go-sns `GenerateIdentityKey`). Adding and

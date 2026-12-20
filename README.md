@@ -59,6 +59,13 @@ Every tool and its route, the skipped routes and the parity check are listed in
 
 ## Changes
 
+### Unreleased
+
+- Instructions and the `trace`, `report` and `send-test` prompts point
+  performance questions at `sns_get_message_funnel` and `sns_list_outcomes`
+  instead of saying funnels aren't served (APL-874). Only growth, permission
+  and churn analytics and webhooks are listed as not served.
+
 ### 0.4.0
 
 - Test devices (sns-api#27, APL-762): `sns_mark_test_subscription` (optional
