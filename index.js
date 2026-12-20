@@ -267,7 +267,7 @@ export const TOOLS = [
     },
     {
         name: "sns_get_message", route: "GET /v1/messages/{id}", annotations: READ,
-        description: "A sent message: its content, recipients, delivery counts by status, and its first deliveries with each one's status, outcome, attempts, environment and the provider's status and reason (e.g. APNs BadDeviceToken). Provider-level only: received, opened and button taps are not tracked yet (APL-628).",
+        description: "A sent message: its content, recipients, delivery counts by status, and its first deliveries with each one's status, outcome, attempts, environment and the provider's status and reason (e.g. APNs BadDeviceToken). Provider-level only: for received, opened and button taps use sns_get_message_funnel (apps running the SNS SDK only).",
         input: {
             app: appArg,
             id: z.string().describe("Message id (from sns_send's answer)."),
@@ -833,7 +833,8 @@ export const SERVER_INSTRUCTIONS = `SNS is appleby.cloud's push notification ser
 - Destructive tools (delete user/subscription, revoke key/token/invite, deactivate credential, remove member) need the user's go-ahead.
 - Delivery questions: sns_get_message (counts, per-delivery outcome and the provider's reason), sns_list_user_subscriptions (a user's channels, invalid reasons), sns_list_credentials (APNs key errors), sns_health (queue backlog). Outcomes: accepted, invalid_token, credential_error, payload_error, retry, expired, no_credential.
 - Users: sns_get_user (profile, reachability, engagement) and sns_list_user_devices (installs, permission) answer "why can't this user be reached". sns_record_outcome records a conversion (writes analytics data: only on request).
-- Tracking coverage: received, opened and button taps come only from apps running the SNS SDK; funnels and message analytics aren't served yet (APL-628). For other apps SNS sees only what APNs answers. Say "not tracked", never "0 opened".
+- Performance: sns_get_message_funnel (targeted, sent, accepted, received, opened, actioned with per-button counts, attributed outcomes) and sns_list_outcomes (conversions and the message they're credited to) answer "how did this push do".
+- Tracking coverage: received, opened and button taps come only from apps running the SNS SDK. For other apps SNS sees only what APNs answers: say "not tracked", never "0 opened". Not served yet: growth, permission and churn analytics, and webhooks.
 - Secrets never pass through here: minting keys/tokens, uploading APNs keys, SSO client secrets and registering raw device tokens are not tools (use sns-web). Identity keys take the public key only. Masked values (sns_**********) are deliberate.
 
 Prompts: check (platform health), trace (one message or one user's push path), report (an app's state), send-test (a test push to your own devices).`;
@@ -870,11 +871,12 @@ Report one line first: "SNS healthy" or what is wrong, then a short table per ap
 
 ${message_id ? `1. sns_get_message { id: "${message_id}"${app ? `, app: "${app}"` : ""}, limit: 100 }: recipients, counts by status, and per delivery: outcome, attempts, environment, provider_status and provider_reason.
 2. For failed deliveries, group by outcome. invalid_token: the device uninstalled or the token rotated (the subscription is now invalid). credential_error / no_credential: check sns_list_credentials. payload_error: the content is too big or malformed. expired: the queue was behind (sns_health).
-3. If external_ids_without_subscriptions was high at send time, those users have no channel: check one with sns_list_user_subscriptions.` : `1. sns_get_user { external_id: "${external_id || ""}"${app ? `, app: "${app}"` : ""} }: reachability (and its reason), devices and engagement. sns_list_user_devices shows each install's notification permission.
+3. If external_ids_without_subscriptions was high at send time, those users have no channel: check one with sns_list_user_subscriptions.
+4. sns_get_message_funnel (same id): for apps running the SNS SDK, whether it was received, opened or tapped, and any attributed outcomes.` : `1. sns_get_user { external_id: "${external_id || ""}"${app ? `, app: "${app}"` : ""} }: reachability (and its reason), devices and engagement. sns_list_user_devices shows each install's notification permission.
 2. sns_list_user_subscriptions (same arguments): every channel, its status, environment and invalid_reason. No active subscription means SNS cannot reach the user.
 3. For a recent message to them, sns_get_message and find their deliveries.`}
 
-What SNS can't tell you for apps without the SNS SDK (APL-628, APL-629): whether the device received, showed or opened the push, or tapped a button. For those SNS sees only APNs's answer; "accepted" means Apple took it, not that the user saw it. Say so in the report instead of guessing.
+What SNS can't tell you for apps without the SNS SDK: whether the device received, showed or opened the push, or tapped a button (the funnel shows those stages as not tracked). For those SNS sees only APNs's answer; "accepted" means Apple took it, not that the user saw it. Say so in the report instead of guessing.
 
 Report: the path (target -> subscriptions -> deliveries -> APNs answer), where it stopped, and the likely fix.`),
     },
@@ -889,7 +891,9 @@ In parallel: sns_get_app, sns_app_overview (subscription counts), sns_list_crede
 
 Report: platforms and topic; subscriptions by status (active vs invalid; a high invalid share means stale tokens); credentials (active, last verified, errors); server keys (unused for 30+ days, never used); the last admin changes.
 
-Not available yet (APL-628): message funnels, growth and permission rates; opens and taps only exist for apps running the SNS SDK. Say "not tracked yet" for those rather than leaving them out silently.`),
+Recent performance: sns_list_messages { limit: 5 }, then sns_get_message_funnel for each, and sns_list_outcomes for recent conversions. Opens and taps only exist for apps running the SNS SDK: say "not tracked" for others, never 0.
+
+Not served yet: growth, permission and churn rates, and webhooks. Say so rather than leaving them out silently.`),
     },
     {
         name: "send-test",
@@ -906,7 +910,7 @@ Not available yet (APL-628): message funnels, growth and permission rates; opens
 1. Find the target: sns_list_subscriptions { is_test: true${external_id ? `, external_id: "${external_id}"` : ""} } and take the ACTIVE ones (at most 10). If none are marked, ${external_id ? `sns_list_user_subscriptions { external_id: "${external_id}" }` : "ask me for my external id, then sns_list_user_subscriptions"}, confirm with me which are my own devices, and mark them with sns_mark_test_subscription (needs admin scope) only with my OK.
 2. Show me the content${title || body ? ` (title: ${JSON.stringify(title || "")}, body: ${JSON.stringify(body || "")})` : ""} and wait for my OK.
 3. sns_send_test with those subscription_ids and a fresh idempotency_key. Never use sns_send for this.
-4. sns_get_message on the returned id: report each delivery's outcome. "accepted" means APNs took it; whether it showed on the device isn't tracked yet (APL-628), so ask me.`),
+4. sns_get_message on the returned id: report each delivery's outcome. "accepted" means APNs took it. Then sns_get_message_funnel: on an app running the SNS SDK it shows received and opened; otherwise ask me whether it arrived.`),
     },
 ];
 
