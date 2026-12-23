@@ -160,8 +160,6 @@ the skip, update the tables below, and `npm test`.
 | `sns_deactivate_credential` | `DELETE /admin/v1/apps/{app}/credentials/{id}` | destructive |
 | `sns_list_keys` | `GET /admin/v1/apps/{app}/keys` | read |
 | `sns_revoke_key` | `DELETE /admin/v1/apps/{app}/keys/{id}` | destructive |
-| `sns_get_onesignal_sync` | `GET /admin/v1/apps/{app}/onesignal-sync` | read |
-| `sns_run_onesignal_sync` | `POST /admin/v1/apps/{app}/onesignal-sync` | write, open-world |
 | `sns_list_accounts` | `GET /admin/v1/accounts` | read |
 | `sns_create_account` | `POST /admin/v1/accounts` | write |
 | `sns_get_account` | `GET /admin/v1/accounts/{account}` | read |
@@ -179,7 +177,7 @@ the skip, update the tables below, and `npm test`.
 |---|---|
 | `HEAD /healthcheck` | same answer as GET /healthcheck (sns_health); Lattice's probe |
 | `POST /v1/compat/onesignal/notifications` | OneSignal compat endpoint: for backends mid-migration, answers in OneSignal's shape; agents send with sns_send / sns_send_test |
-| `POST /v1/subscriptions/import` | OneSignal CSV import: a file upload, transitional; the hourly sync (sns_run_onesignal_sync) covers agents' needs |
+| `POST /v1/subscriptions/import` | OneSignal CSV import: a file upload, transitional (imported subscriptions keep working; OneSignal itself is deleted) |
 | `PUT /v1/subscriptions` | device-facing: registers a raw device token, sent by backends and the SDK. Tokens never pass through an agent |
 | `POST /v1/subscriptions/batch` | device-facing: registers raw device tokens in bulk (backfills). Tokens never pass through an agent |
 | `POST /admin/v1/apps/{app}/keys` | token minting: the new sns_ key would enter the transcript. Mint in sns-web |

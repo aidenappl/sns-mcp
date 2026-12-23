@@ -650,19 +650,6 @@ export const TOOLS = [
         input: { app: appArg, id: z.string().describe("Key id.") },
         run: (a, { api, cfg }) => api("DELETE", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/keys/${seg(a.id)}`),
     },
-    {
-        name: "sns_get_onesignal_sync", route: "GET /admin/v1/apps/{app}/onesignal-sync", annotations: READ,
-        description: "Transition only (APL-618): the app's latest OneSignal export import (counts, errors) and the next scheduled one.",
-        input: { app: appArg },
-        run: (a, { api, cfg }) => api("GET", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/onesignal-sync`),
-    },
-    {
-        name: "sns_run_onesignal_sync", route: "POST /admin/v1/apps/{app}/onesignal-sync", annotations: OUTWARD,
-        description: "Transition only (APL-618): import the app's OneSignal export now (calls OneSignal). Safe to repeat: imports never duplicate or undo first-hand data.",
-        input: { app: appArg },
-        run: (a, { api, cfg }) => api("POST", `/admin/v1/apps/${seg(pick(a.app, cfg.app, "app"))}/onesignal-sync`),
-    },
-
     // ---- Accounts and personal tokens (admin) ----
     {
         name: "sns_list_accounts", route: "GET /admin/v1/accounts", annotations: READ,
@@ -788,7 +775,7 @@ export const SKIPS = {
     "POST /sdk/v1/events": "device API: received/opened/tap events reported by the SDK (install token)",
     "POST /sdk/v1/badge/reset": "device API: the device resets its badge (install token)",
     "POST /v1/compat/onesignal/notifications": "OneSignal compat endpoint: for backends mid-migration, answers in OneSignal's shape; agents send with sns_send / sns_send_test",
-    "POST /v1/subscriptions/import": "OneSignal CSV import: a file upload, transitional; the hourly sync (sns_run_onesignal_sync) covers agents' needs",
+    "POST /v1/subscriptions/import": "OneSignal CSV import: a file upload, transitional (imported subscriptions keep working; OneSignal itself is deleted)",
     "PUT /v1/subscriptions": "device-facing: registers a raw device token, sent by backends and the SDK. Tokens never pass through an agent",
     "POST /v1/subscriptions/batch": "device-facing: registers raw device tokens in bulk (backfills). Tokens never pass through an agent",
     "POST /admin/v1/apps/{app}/keys": "token minting: the new sns_ key would enter the transcript. Mint in sns-web",
@@ -854,9 +841,8 @@ export const PROMPTS = [
 1. sns_health: database reachable? queue_due (deliveries due now) above a few hundred means the worker is behind.
 2. sns_me: which account and scopes this check runs as.
 3. ${app ? `sns_get_app { app: "${app}" }` : "sns_list_apps, then for each app"}: sns_list_credentials. Flag any credential that is inactive, has last_error, or hasn't verified in 30 days. An app with no active APNs credential for production can't deliver.
-4. sns_get_onesignal_sync per app that has one (transition only): flag errors or a run older than twice its interval.
 
-Report one line first: "SNS healthy" or what is wrong, then a short table per app (credentials, sync), then anything to act on. Suggest fixes; don't make them.`),
+Report one line first: "SNS healthy" or what is wrong, then a short table per app (credentials), then anything to act on. Suggest fixes; don't make them.`),
     },
     {
         name: "trace",

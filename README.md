@@ -65,6 +65,9 @@ Every tool and its route, the skipped routes and the parity check are listed in
   performance questions at `sns_get_message_funnel` and `sns_list_outcomes`
   instead of saying funnels aren't served (APL-874). Only growth, permission
   and churn analytics and webhooks are listed as not served.
+- `sns_get_onesignal_sync` and `sns_run_onesignal_sync` are removed with the
+  sync itself (sns-api#33, APL-662): both OneSignal apps are deleted. The
+  `health` prompt no longer checks a sync. 56 tools.
 
 ### 0.4.0
 
