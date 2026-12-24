@@ -69,15 +69,13 @@
     "POST /sdk/v1/logout",
     "POST /sdk/v1/state",
     "POST /sdk/v1/subscription",
-    "POST /v1/compat/onesignal/notifications",
     "POST /v1/messages",
     "POST /v1/outcomes",
     "POST /v1/subscriptions/batch",
-    "POST /v1/subscriptions/import",
     "PUT /admin/v1/apps/{app}/platforms/{platform}",
     "PUT /admin/v1/apps/{app}/subscriptions/{id}/test",
     "PUT /admin/v1/orgs/{org}/members/{account}",
     "PUT /v1/subscriptions"
   ],
-  "source": "aidenappl/sns-api@2b69877afa2d"
+  "source": "aidenappl/sns-api@49517a42b01d"
 }

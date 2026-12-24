@@ -59,6 +59,11 @@ Every tool and its route, the skipped routes and the parity check are listed in
 
 ## Changes
 
+### Unreleased
+
+- `routes.json` follows sns-api#34 (APL-662): the OneSignal compat endpoint and
+  CSV import are gone, so their two documented skips are too. No tool changes.
+
 ### 0.4.1
 
 - Instructions and the `trace`, `report` and `send-test` prompts point

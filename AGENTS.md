@@ -176,8 +176,6 @@ the skip, update the tables below, and `npm test`.
 | Route | Why |
 |---|---|
 | `HEAD /healthcheck` | same answer as GET /healthcheck (sns_health); Lattice's probe |
-| `POST /v1/compat/onesignal/notifications` | OneSignal compat endpoint: for backends mid-migration, answers in OneSignal's shape; agents send with sns_send / sns_send_test |
-| `POST /v1/subscriptions/import` | OneSignal CSV import: a file upload, transitional (imported subscriptions keep working; OneSignal itself is deleted) |
 | `PUT /v1/subscriptions` | device-facing: registers a raw device token, sent by backends and the SDK. Tokens never pass through an agent |
 | `POST /v1/subscriptions/batch` | device-facing: registers raw device tokens in bulk (backfills). Tokens never pass through an agent |
 | `POST /admin/v1/apps/{app}/keys` | token minting: the new sns_ key would enter the transcript. Mint in sns-web |
